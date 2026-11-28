@@ -82,9 +82,19 @@ _CONFIRM_LINK = re.compile(r"(?i)verif|confirm|activat|validat|magic|подтв�
 # One that only counts when the subject is about exactly that: "Reset your password"
 _ACTION_LINK = re.compile(r"(?i)log[\s-]?in|sign[\s-]?in|auth|token|reset|password|recover|войти|вход|сброс|восстанов")
 _ACTION_SUBJECT = re.compile(r"(?i)reset|recover|sign[- ]?in|log[- ]?in|вход|войти|сброс|восстанов")
-# Never the one to click: "turn on 2-step verification", help pages, images
-_LINK_SKIP = re.compile(r"(?i)unsubscribe|отпис|two[\s-]?step|2[\s-]?step|2fa|//help\.|/help\b|//support\.|/support\b"
+# Never the one to click: "turn on 2-step verification", help pages, images.
+# (\b keeps "2fa" inside a random token from counting)
+_LINK_SKIP = re.compile(r"(?i)unsubscribe|отпис|two[\s-]?step|\b2[\s-]?step|\b2fa\b|//help\.|/help\b|//support\.|/support\b"
                         r"|\.(png|jpe?g|gif|svg|css|ico)(\?|$)")
+
+# An email that is there to confirm the address: "Please confirm your e-mail address"
+_CONFIRM_SUBJECT = re.compile(r"(?i)verif|confirm|activat|подтвер|активир")
+# A random-looking part of a link, letters mixed with digits: what tells whose address it is
+_LINK_TOKEN = re.compile(r"(?<![\w-])(?=[\w-]*\d)(?=[\w-]*[A-Za-z])[\w-]{16,}")
+# Links that are not the confirmation even with a token: settings, legal pages, social networks, apps
+_NOT_CONFIRMATION = re.compile(r"(?i)setting|notification|preference|privacy|terms|policy|legal|cookie|/about|/contact|/faq|/blog"
+                               r"|facebook\.|twitter\.|x\.com/\w+/status|instagram\.|tiktok\.|youtube\.|linkedin\.|t\.me/"
+                               r"|apps\.apple\.|play\.google\.")
 
 # Turns a stored email body into plain text, keeping line breaks
 def html_to_text(body: str) -> str:
@@ -128,6 +138,29 @@ def _find_link(subject: str, body: str):
 
     return None
 
+# A confirmation link that says nothing about confirming, like OnlyFans'
+# onlyfans.com/action/email/registration/<token>, with the link itself or "here" as
+# its text: in an email asking to confirm it's the first link that carries a token.
+# Links without text (a logo) and addresses only in the code (a tracking pixel) don't count
+def _token_link(body: str):
+    links = [(html.unescape(href).strip(), html_to_text(label).strip()) for href, label in _ANCHOR.findall(body)]
+    links = [(url, label) for url, label in links if label]
+    links += [(url.rstrip(".,;)"), "") for url in _URL.findall(html_to_text(body))]
+
+    for url, label in links:
+        if (url.lower().startswith(("http://", "https://")) and _LINK_TOKEN.search(url)
+                and not _LINK_SKIP.search(url) and not _LINK_SKIP.search(label)
+                and not _NOT_CONFIRMATION.search(url) and not _NOT_CONFIRMATION.search(label)):
+            return url
+
+    return None
+
+def _link(subject: str, body: str):
+    link = _find_link(subject, body)
+    if not link and _CONFIRM_SUBJECT.search(subject):
+        link = _token_link(body)
+    return link
+
 # Finds the one-time code in an email, or returns None
 def extract_code(subject: str, body: str):
     subject = subject or ""
@@ -142,7 +175,7 @@ def extract_code(subject: str, body: str):
         return None
 
     # this email asks to follow a link, so its numbers are something else (a zip code...)
-    if _find_link(subject, body):
+    if _link(subject, body):
         return None
 
     code = _first_code(_SOFT_PATTERNS, subject, text)
@@ -171,4 +204,4 @@ def extract_link(subject: str, body: str):
     if _is_notification(subject, html_to_text(body)):
         return None
 
-    return _find_link(subject, body)
+    return _link(subject, body)
