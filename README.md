@@ -16,7 +16,7 @@
   - [Installation](#installation)
   - [Running with docker](#running-with-docker)
 - [Connecting to your domain](#connecting-to-your-domain)
-  - [Example DNS configurations](#example-dns-configurations)
+  - [Taking a domain out of use](#taking-a-domain-out-of-use)
 - [Configuration](#configuration)
 - [Sending](#sending)
 - [API Reference](#api-reference)
@@ -114,45 +114,21 @@ services:
 and then start it: `sudo docker compose up -d`
 
 
-## Connecting to your domain  
+## Connecting to your domain
 
-Follow this guide to set up receiving emails on your domain.
+Mail reaches the site through Resend: Resend receives it on the domain and sends it to the `/webhook/resend` webhook. Adding a domain, or bringing back one that was removed, takes these steps.
 
-1. **Ensure port `25` is open**  
-This is the port the smtp server uses. Some ISPs block this so you may need to use a tunnel or host maildrop in the cloud.
-2. **Create an `A` record in your dns settings**  
-Create this on the domain you want the maildrop running on. The ip address should be pointed to the public ip address of the server running maildrop.
-3. **Create an `MX` record in your dns settings**  
-Create this on the domain you want emails to be sent to. It should be pointed to the domain you created your `A` record on.
-4. **Edit `.env` and change the domain to your domain**  
-Edit the .env file and set `DOMAIN` to the domain you are receiving emails on (so the domain you created the MX record on). This is used for email address generation. If you are using docker, edit the DOMAIN environment variable directly.
+1. **Resend → Domains → Add domain**, in the region `eu-west-1`.
+2. **Create the records Resend lists** at the DNS provider (Porkbun here): the DKIM `TXT` record `resend._domainkey` and the sending records (`CNAME` `rsend` and `send` for new domains).
+3. **Turn on Enable receiving** on the domain page in Resend. It shows the `MX` record to create.
+4. **Create that `MX` record** on the domain itself (host `@`, priority `10`), with exactly the value Resend shows. Domains added since December 2026 run on Resend Forge and use `receive-euw1.forge.rmta.net`; older ones use `inbound-smtp.eu-west-1.amazonaws.com`. Keep only this one `MX` record: a second one with the same priority sends part of the mail to a server that rejects it.
+5. **Press Verify now** in Resend until the domain and the `MX` record are `Verified` (DNS changes take up to 10 minutes).
+6. **Add the domain to `DOMAINS`** in the service's variables on Railway, comma-separated with the others, and deploy. The site ignores mail for domains that are not listed. `GET /get_domains` shows the list the site uses.
+7. **Test it** with an email that has a code in it, such as "Your code is 123456": emails without a code or a link are dropped.
 
----
+### Taking a domain out of use
 
-### Example DNS configurations
-This is what the dns configuration should look like once you have created the records.
-
----
-
-**If you are running maildrop on a different domain/subdomain than the one you are receiving emails on:**
-
-| Type | Domain                | Points To                |
-| ---- | --------------------- | ------------------------ |
-| `A`  | `maildrop.domain.com` | Your server's IP address |
-| `MX` | `domain.com`          | `maildrop.domain.com`    |
-
-In this configuration, you would be able to access maildrop from http://maildrop.domain.com:5000 (or preferably https://maildrop.domain.com if you are running a reverse proxy with https)
-
----
-
-**If you are running maildrop on the same domain/subdomain than the one you are receiving emails on:**
-
-| Type | Domain       | Points To                |
-| ---- | ------------ | ------------------------ |
-| `A`  | `domain.com` | Your server's IP address |
-| `MX` | `domain.com` | `domain.com`             |
-
-In this configuration, you would be able to access maildrop from http://domain.com:5000 (or preferably https://domain.com if you are running a reverse proxy with https)
+Remove it from `DOMAINS` only, and leave it in Resend with receiving on and its DNS as it is. Resend keeps accepting the mail and the site ignores it. Deleting the domain from Resend, or its `MX` record, makes every email to it bounce, and sites then stop writing to those addresses for good, even after the domain comes back: that happened to old OnlyFans accounts on two domains that were deleted from Resend from October to December 2026.
 
 ## Configuration
 
