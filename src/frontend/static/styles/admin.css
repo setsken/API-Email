@@ -686,24 +686,51 @@
 
 /* a connected Outlook mailbox, in the colour of its state */
 .addr-badge {
+    display: inline-flex;
     flex-shrink: 0;
-    padding: 0 0.4rem;
-    background-color: rgba(96, 165, 250, 0.14);
+    align-items: center;
+    gap: 0.25rem;
+    padding: 0.05rem 0.45rem 0.05rem 0.35rem;
+    background: linear-gradient(135deg, rgba(59, 130, 246, 0.3), rgba(37, 99, 235, 0.16));
+    border: 1px solid rgba(96, 165, 250, 0.45);
     border-radius: 999px;
-    color: #93c5fd;
+    box-shadow: 0 0 10px rgba(59, 130, 246, 0.18);
+    color: #bfdbfe;
     font-size: 0.66rem;
     font-weight: 600;
-    line-height: 1.55;
+    line-height: 1.45;
+}
+
+.addr-badge .icon {
+    width: 11px;
+    height: 11px;
+    stroke-width: 2.4;
 }
 
 .addr-badge.error {
-    background-color: rgba(251, 191, 36, 0.14);
+    background: rgba(251, 191, 36, 0.14);
+    border-color: rgba(251, 191, 36, 0.45);
+    box-shadow: none;
     color: var(--warning);
 }
 
 .addr-badge.reconnect {
-    background-color: var(--danger-soft);
+    background: var(--danger-soft);
+    border-color: rgba(248, 113, 113, 0.45);
+    box-shadow: none;
     color: var(--danger);
+}
+
+/* the email count of an address fed by an Outlook mailbox */
+.addr.has-outlook .addr-count {
+    background-color: rgba(59, 130, 246, 0.22);
+    color: #93c5fd;
+    font-weight: 600;
+}
+
+.addr.has-outlook .addr-count.zero {
+    background-color: rgba(59, 130, 246, 0.1);
+    color: rgba(147, 197, 253, 0.65);
 }
 
 .addr-count {

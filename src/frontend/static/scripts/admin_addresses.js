@@ -100,6 +100,8 @@ const Addresses = (() => {
 
     function updateRow(row, entry) {
         row.classList.toggle('active', entry.address === Panel.activeAddress);
+        // addresses fed by an Outlook mailbox stand out in blue
+        row.classList.toggle('has-outlook', !!entry.outlook);
 
         // the line under the address: an Outlook badge and the note, either can be missing
         const main = row.querySelector('.addr-main');
@@ -122,7 +124,8 @@ const Addresses = (() => {
     // "Outlook" in the colour of the mailbox's state; the tooltip tells the details
     function outlookBadge(link, address) {
         const labels = { ok: 'Outlook', error: 'Outlook · сбой', reconnect: 'Outlook · переподключите' };
-        const badge = UI.el('span', `addr-badge ${link.status}`, labels[link.status] || 'Outlook');
+        const badge = UI.el('span', `addr-badge ${link.status}`);
+        badge.append(UI.icon('mail'), document.createTextNode(labels[link.status] || 'Outlook'));
 
         const lines = [link.mailbox === address
             ? 'Подключённый ящик Outlook: сайт сам забирает из него новые письма'
