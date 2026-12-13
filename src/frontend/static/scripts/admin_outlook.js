@@ -9,6 +9,9 @@ const Outlook = (() => {
     // {items: [{mailbox, target, password}], done, skipped: [{..., error}], error}
     const QUEUE_KEY = 'maildrop.outlookQueue';
     const EMAIL_RE = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g;
+    const HAS_EMAIL = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/;
+    // checkbox columns of a table come out as these
+    const CHECKBOX = /^(true|false|да|нет|✓|✔|✗)$/i;
     const SHOWN_PROBLEMS = 8;
 
     let body = null;
@@ -107,6 +110,23 @@ const Outlook = (() => {
 
     // ---------- a list of mailboxes ----------
 
+    // The password in a line. A row copied from a table (cells split by tabs) may hold
+    // other columns too, another site's password for one: the password is its last
+    // cell that is neither an address, nor empty, nor a checkbox. Otherwise it's
+    // what is left around the addresses: "box@outlook.com:password"
+    function passwordOf(line, emails) {
+        if (line.includes('\t')) {
+            const cells = line.split('\t').map(cell => cell.trim()).filter(cell => cell && !HAS_EMAIL.test(cell) && !CHECKBOX.test(cell));
+            return cells.length ? cells[cells.length - 1] : '';
+        }
+
+        let rest = line;
+        emails.forEach(email => {
+            rest = rest.replace(email, ' ');
+        });
+        return rest.replace(/^[\s:;,|]+|[\s:;,|]+$/g, '');
+    }
+
     // Each line: the Outlook mailbox, its password and maybe its twin, in any order
     // and with any separators. Lines without a twin find it in the panel
     function parse(text) {
@@ -122,11 +142,7 @@ const Outlook = (() => {
             seen.add(mailbox);
 
             const given = found.map(e => e.toLowerCase()).find(ownDomain);
-            let password = line;
-            found.forEach(email => {
-                password = password.replace(email, ' ');
-            });
-            password = password.replace(/^[\s:;,|]+|[\s:;,|]+$/g, '');
+            const password = passwordOf(line, found);
 
             const target = given || findTwin(mailbox);
             const entry = target && Panel.addressIndex.get(target);
@@ -161,7 +177,7 @@ const Outlook = (() => {
     function listForm() {
         const form = UI.el('div', 'card-form');
         form.append(UI.el('div', 'section-title', 'Список ящиков'));
-        form.append(UI.el('div', 'field-label', 'По строке на ящик: адрес Outlook, пароль и двойник, в любом порядке. Двойника можно не писать: панель найдёт его по имени до @ или по заметке.'));
+        form.append(UI.el('div', 'field-label', 'По строке на ящик: адрес Outlook и пароль от него, например box@outlook.com:пароль. Можно вставить строки прямо из таблицы: паролем станет последний заполненный столбец, так что пароль Outlook должен быть правее остальных. Двойника панель найдёт по имени до @.'));
 
         const area = UI.el('textarea', 'form-control mono outlook-list');
         area.rows = 7;
@@ -181,6 +197,7 @@ const Outlook = (() => {
 
             if (result.ready.length || result.done.length || result.problems.length) {
                 nodes.push(UI.el('div', 'outlook-count ok', `Готово к подключению: ${result.ready.length}`));
+                if (result.ready.length) nodes.push(passwordHint(result.ready[0]));
                 if (result.done.length) nodes.push(UI.el('div', 'outlook-count', `Уже подключены: ${result.done.length}`));
                 if (result.problems.length) {
                     nodes.push(UI.el('div', 'outlook-count warn', `Не получится подключить: ${result.problems.length}`));
@@ -197,6 +214,15 @@ const Outlook = (() => {
         area.addEventListener('input', showSummary);
         showSummary();
         return form;
+    }
+
+    // Shows which password the first line gives, without showing it, so that a
+    // wrong column (another site's password) is noticed before signing in
+    function passwordHint(item) {
+        const text = item.password
+            ? `Проверьте пароль первой строки: ${item.mailbox} → ${item.target}, пароль из ${item.password.length} символов, начинается на «${item.password.slice(0, 2)}».`
+            : `В первой строке пароля нет (${item.mailbox}): его нужно будет ввести на странице Microsoft вручную.`;
+        return UI.el('div', 'drawer-meta outlook-check', text);
     }
 
     function problemList(problems) {
