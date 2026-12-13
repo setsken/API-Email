@@ -235,19 +235,38 @@ const Addresses = (() => {
         count.classList.toggle('zero', entry.count === 0);
     }
 
-    // "Outlook" in the colour of the mailbox's state; the tooltip tells the details
+    // "Outlook" in the colour of the mailbox's state; its tooltip, and a click on it,
+    // tell the details
     function outlookBadge(link, address) {
         const labels = { ok: 'Outlook', error: 'Outlook · сбой', reconnect: 'Outlook · переподключите' };
+        const titles = { ok: 'Ящик Outlook работает', error: 'Сбой ящика Outlook', reconnect: 'Ящик Outlook нужно переподключить' };
         const badge = UI.el('span', `addr-badge ${link.status}`);
         badge.append(UI.icon('mail'), document.createTextNode(labels[link.status] || 'Outlook'));
 
-        const lines = [link.mailbox === address
-            ? 'Подключённый ящик Outlook: сайт сам забирает из него новые письма'
-            : `Ящик Outlook ${link.mailbox}: сайт сам забирает из него новые письма и кладёт сюда`];
-        if (link.error) lines.push(link.error);
-        if (link.last_check) lines.push(`Проверен: ${UI.formatTime(Math.floor(link.last_check))}`);
+        const lines = outlookDetails(link, address);
         badge.title = lines.join('\n');
+        badge.addEventListener('click', event => {
+            // not the row's own click, which shows the address's emails
+            event.stopPropagation();
+            UI.dialog({ title: titles[link.status] || 'Ящик Outlook', text: lines.join(' '), confirmText: 'Понятно', hideCancel: true });
+        });
         return badge;
+    }
+
+    function outlookDetails(link, address) {
+        const lines = [link.mailbox === address
+            ? 'Подключённый ящик Outlook: сайт сам забирает из него новые письма.'
+            : `Ящик Outlook ${link.mailbox}: сайт сам забирает из него новые письма и кладёт сюда.`];
+        if (link.status === 'error') {
+            lines.push(`Сбой: ${link.error}.`);
+            if (link.failing_since) lines.push(`Не удаётся проверить с ${UI.formatTime(link.failing_since)}.`);
+            lines.push('Письма за это время не потеряются: сайт заберёт их, как только Microsoft ответит.');
+        } else if (link.error) {
+            // reconnect, or a short failure that passes by itself
+            lines.push(link.status === 'ok' ? `Последняя проверка не удалась: ${link.error}.` : `${link.error}.`);
+        }
+        if (link.last_check) lines.push(`Последняя удачная проверка: ${UI.formatTime(Math.floor(link.last_check))}.`);
+        return lines;
     }
 
     // stops fetching a twin's Outlook mailbox; the address stays

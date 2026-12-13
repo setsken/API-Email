@@ -1,6 +1,7 @@
 # Checks connecting Outlook mailboxes and fetching their mail, against a fake
 # Microsoft (sign-in, tokens and Graph), with the Telegram bot stubbed out.
 # Run: python tests/test_outlook.py   (or pytest)
+import logging
 import os
 import sys
 import tempfile
@@ -28,9 +29,10 @@ def iso(timestamp):
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(timestamp))
 
 class Response:
-    def __init__(self, status_code, data):
+    def __init__(self, status_code, data, headers=None):
         self.status_code = status_code
         self._data = data
+        self.headers = headers or {}
 
     def json(self):
         return self._data
@@ -42,6 +44,8 @@ class FakeMicrosoft:
         self.calls = []
         self.revoked = False
         self.graph_status = 200
+        self.retry_after = None
+        self.timeout = False
         self.issued = 0
         self.me = "Ivan.Test@outlook.com"
 
@@ -68,8 +72,13 @@ class FakeMicrosoft:
             return Response(200, {"userPrincipalName": self.me, "mail": None})
 
         folder = url.rsplit("/mailFolders/", 1)[1].split("/")[0]
+        if self.timeout:
+            raise requests.ReadTimeout("read timed out")
         if self.graph_status != 200:
-            return Response(self.graph_status, {"error": {"code": "TooManyRequests"}})
+            headers = {"request-id": "req-42"}
+            if self.retry_after is not None:
+                headers["Retry-After"] = str(self.retry_after)
+            return Response(self.graph_status, {"error": {"code": "ServiceUnavailable", "message": "The service is busy.\r\nmore"}}, headers)
         assert headers["Prefer"] == 'IdType="ImmutableId"'
         since = params["$filter"].split(" ge ")[1]
         found = sorted((m for m in self.folders[folder] if m["receivedDateTime"] >= since), key=lambda m: m["receivedDateTime"])
@@ -77,6 +86,23 @@ class FakeMicrosoft:
 
     def graph_calls(self):
         return [c for c in self.calls if c[0] == "GET" and "/mailFolders/" in c[1]]
+
+# What the Outlook part logs meanwhile
+class LogCapture(logging.Handler):
+    def __enter__(self):
+        self.lines = []
+        logging.getLogger(outlook.__name__).addHandler(self)
+        return self
+
+    def __exit__(self, *exc):
+        logging.getLogger(outlook.__name__).removeHandler(self)
+
+    def emit(self, record):
+        self.lines.append(record.getMessage())
+
+    @property
+    def text(self):
+        return "\n".join(self.lines)
 
 def message(mid, subject, html, received, sender="no-reply@site.test", internet_id=None):
     return {"id": mid, "internetMessageId": internet_id or f"<{mid}@site.test>", "subject": subject,
@@ -206,13 +232,56 @@ def run() -> int:
     check("an expired access token is renewed with the refresh token", refreshes and refreshes[-1][2]["refresh_token"] == "rt-1", refreshes)
     check("...and the new refresh token is kept", outlook._read()["accounts"][ADDRESS]["refresh_token"] == f"rt-{microsoft.issued}")
 
-    microsoft.graph_status = 429
+    # ---------- Microsoft failing for a while ----------
+    pool = ThreadPoolExecutor(4)
+    def graph_count():
+        return len(microsoft.graph_calls())
+
+    microsoft.graph_status = 503
+    with LogCapture() as log:
+        outlook.check_all(pool)
+    mailbox = feed_entry(owner)["outlook"]
+    check("Microsoft busy for a moment: the panel still shows the mailbox working, with the error",
+          mailbox["status"] == "ok" and "503" in mailbox["error"] and "временно" in mailbox["error"], mailbox)
+    check("...the log has what Microsoft said: folder, code, text, request id",
+          "folder inbox, ServiceUnavailable: The service is busy., request-id req-42" in log.text, log.text)
+
+    calls = graph_count()
+    outlook.check_all(pool)
+    check("the first failure is tried again at the next round", graph_count() > calls)
+    calls = graph_count()
+    outlook.check_all(pool)
+    check("failing again: the next round leaves the mailbox alone", graph_count() == calls)
+    outlook._backoff[ADDRESS] = (outlook._backoff[ADDRESS][0], time.time() - 1)
+    outlook.check_all(pool)
+    check("...and comes back to it later", graph_count() > calls)
+    check("...waiting longer each time, at most two minutes",
+          0 < outlook._backoff[ADDRESS][1] - time.time() <= outlook.MAX_BACKOFF and outlook._backoff[ADDRESS][0] == 3, outlook._backoff[ADDRESS])
+
+    microsoft.retry_after = 300
+    outlook._backoff.pop(ADDRESS)
+    outlook.check_all(pool)
+    check("Microsoft's Retry-After is kept", 290 < outlook._backoff[ADDRESS][1] - time.time() <= 300, outlook._backoff[ADDRESS])
+    microsoft.retry_after = None
+
+    first = outlook._read()["accounts"][ADDRESS]["failing_since"]
+    microsoft.graph_status, microsoft.timeout = 200, True
+    outlook.check_mailbox(ADDRESS)
+    account = outlook._read()["accounts"][ADDRESS]
+    check("a timeout after a 503: still failing since the first failure", account["failing_since"] == first and "ReadTimeout" in account["error"], account)
+
+    outlook._update(ADDRESS, failing_since=int(time.time()) - outlook.FAILURE_GRACE - 5)
+    mailbox = feed_entry(owner)["outlook"]
+    check("failing for over ten minutes: the panel shows the failure, since when",
+          mailbox["status"] == "error" and mailbox["failing_since"] == int(time.time()) - outlook.FAILURE_GRACE - 5, mailbox)
+
+    microsoft.timeout = False
+    microsoft.folders["inbox"].append(message("m-during", "Your code is 343434", "<p>Your code is 343434</p>", time.time() - 30))
     outlook.check_mailbox(ADDRESS)
     mailbox = feed_entry(owner)["outlook"]
-    check("Microsoft busy: the mailbox shows a failure", mailbox["status"] == "error" and "429" in mailbox["error"], mailbox)
-    microsoft.graph_status = 200
-    outlook.check_mailbox(ADDRESS)
-    check("...and recovers at the next check", feed_entry(owner)["outlook"]["status"] == "ok")
+    check("...and recovers at the next check that works", mailbox["status"] == "ok" and not mailbox["error"] and not mailbox["failing_since"], mailbox)
+    check("...bringing the email that came during the failure", any(e["Code"] == "343434" for e in inbox_handler.get_inbox(ADDRESS)))
+    check("...and checked every round again", ADDRESS not in outlook._backoff)
 
     microsoft.revoked = True
     outlook._tokens[ADDRESS] = ("at-expired", time.time() - 10)

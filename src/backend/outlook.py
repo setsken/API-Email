@@ -44,6 +44,16 @@ OVERLAP_SECONDS = 120
 PAGE_SIZE = 50
 MAX_PAGES = 5
 TIMEOUT = 20
+# Microsoft now and then answers 503 or nothing for a mailbox, for a few checks or
+# for an hour. Such a mailbox is checked less often, up to MAX_BACKOFF seconds
+# apart, or as long as Microsoft's Retry-After asks (up to MAX_RETRY_AFTER), so
+# its timeouts don't hold up the rounds of the others. Nothing is lost meanwhile:
+# the cursor stays, and the next check that works takes everything since
+MAX_BACKOFF = 120
+MAX_RETRY_AFTER = 600
+# a mailbox shows as failing in the panel once it has failed for this long
+# without a check that worked: shorter failures pass by themselves
+FAILURE_GRACE = 600
 
 # a reply to these means the owner has to sign in to the mailbox again
 RECONNECT_ERRORS = {"invalid_grant", "interaction_required", "consent_required"}
@@ -52,14 +62,18 @@ _file_lock = threading.Lock()
 _tokens = {}           # mailbox -> (access token, expiry); only in memory
 _tokens_lock = threading.Lock()
 _last_check = {}       # mailbox -> unix time of the last check that worked
+_backoff = {}          # mailbox -> (failed checks in a row, unix time of its next check); only in memory
 _local = threading.local()
 _started = False
 
+# text: for the panel; detail: for the log, what Microsoft said exactly
 class _Problem(Exception):
-    def __init__(self, text: str, reconnect: bool = False):
+    def __init__(self, text: str, reconnect: bool = False, retry_after: float = 0, detail: str = ""):
         super().__init__(text)
         self.text = text
         self.reconnect = reconnect
+        self.retry_after = retry_after
+        self.detail = detail
 
 def enabled() -> bool:
     return bool(config.OUTLOOK_CLIENT_ID and config.OUTLOOK_CLIENT_SECRET)
@@ -72,12 +86,13 @@ def _http():
 
 # ---------- the file of connected mailboxes ----------
 
-# {"accounts": {mailbox: {"refresh_token", "connected", "target", "cursor", "seen", "status", "error"}}}
+# {"accounts": {mailbox: {"refresh_token", "connected", "target", "cursor", "seen", "status", "error", "failing_since"}}}
 # target is the panel address the mailbox delivers to. cursor is the unix time of
 # the newest email seen; seen holds [hash, time] of the emails of the last minutes,
 # so the overlap doesn't bring them twice. status is "ok", "error" (the last check
-# failed, it's tried again) or "reconnect" (Microsoft no longer accepts the access:
-# the mailbox is skipped until the owner signs in to it again)
+# failed, it's tried again; failing_since is when the failures began) or "reconnect"
+# (Microsoft no longer accepts the access: the mailbox is skipped until the owner
+# signs in to it again)
 def _read() -> dict:
     try:
         with open(config.OUTLOOK_FILE, encoding="utf-8") as f:
@@ -117,6 +132,7 @@ def disconnect(mailbox: str):
     with _tokens_lock:
         _tokens.pop(mailbox, None)
     _last_check.pop(mailbox, None)
+    _backoff.pop(mailbox, None)
 
 # Disconnects the mailboxes delivering to this address. Returns how many there were
 def disconnect_target(target: str) -> int:
@@ -126,14 +142,20 @@ def disconnect_target(target: str) -> int:
     return len(mailboxes)
 
 # For the panel: the mailbox of each address that has one,
-# {address: {"mailbox", "status", "error", "last_check"}}
+# {address: {"mailbox", "status", "error", "failing_since", "last_check"}}.
+# A mailbox failing for less than FAILURE_GRACE shows as working, with the error
 def links() -> dict:
     result = {}
+    now = time.time()
     for mailbox, account in _read()["accounts"].items():
+        status = account.get("status", "ok")
+        if status == "error" and now - (account.get("failing_since") or 0) < FAILURE_GRACE:
+            status = "ok"
         result.setdefault(_target(mailbox, account), {
             "mailbox": mailbox,
-            "status": account.get("status", "ok"),
+            "status": status,
             "error": account.get("error"),
+            "failing_since": account.get("failing_since") if account.get("status") == "error" else None,
             "last_check": _last_check.get(mailbox),
         })
     return result
@@ -234,6 +256,7 @@ def finish_sign_in(code: str, redirect_uri: str, expected: str = None, target: s
         _write(data)
 
     _remember_token(mailbox, tokens)
+    _backoff.pop(mailbox, None)
     return mailbox, target, None
 
 # ---------- fetching new emails ----------
@@ -261,6 +284,23 @@ def _iso(timestamp: float) -> str:
 def _timestamp(iso: str) -> int:
     return int(datetime.datetime.fromisoformat(iso.replace("Z", "+00:00")).timestamp())
 
+# What Graph said about a failed request, for the log: its error code and text,
+# and the request id Microsoft support asks for
+def _graph_error(response, folder: str) -> str:
+    try:
+        error = response.json().get("error") or {}
+    except (ValueError, AttributeError):
+        error = {}
+    request_id = response.headers.get("request-id") or (error.get("innerError") or {}).get("request-id") or "?"
+    return f"folder {folder}, {error.get('code') or 'no code'}: {_short(error.get('message')) or '-'}, request-id {request_id}"
+
+# How long Microsoft asks to wait before asking again, in seconds (0: not said)
+def _retry_after(response) -> float:
+    try:
+        return min(max(float(response.headers.get("Retry-After") or 0), 0), MAX_RETRY_AFTER)
+    except ValueError:
+        return 0
+
 # Emails of one folder received at `since` or later, oldest first
 def _list_folder(mailbox: str, token: str, folder: str, since: float) -> list:
     url = f"{GRAPH}/me/mailFolders/{folder}/messages"
@@ -278,17 +318,20 @@ def _list_folder(mailbox: str, token: str, folder: str, since: float) -> list:
         try:
             response = _http().get(url, headers=headers, params=params, timeout=TIMEOUT)
         except requests.RequestException as e:
-            raise _Problem(f"Нет связи с Microsoft ({type(e).__name__}), повторю")
+            raise _Problem(f"Нет связи с Microsoft ({type(e).__name__}), повторю", detail=f"folder {folder}")
 
         if response.status_code == 401:
             # the access token was refused: get a new one at the next check
             with _tokens_lock:
                 _tokens.pop(mailbox, None)
-            raise _Problem("Microsoft не принял доступ, повторю")
+            raise _Problem("Microsoft не принял доступ, повторю", detail=_graph_error(response, folder))
         if response.status_code == 403:
-            raise _Problem("Microsoft не даёт читать почту ящика, подключите его заново", reconnect=True)
+            raise _Problem("Microsoft не даёт читать почту ящика, подключите его заново", reconnect=True,
+                           detail=_graph_error(response, folder))
         if response.status_code != 200:
-            raise _Problem(f"Microsoft ответил {response.status_code}, повторю")
+            busy = "временно не отвечает" if response.status_code in (429, 503, 504) else "ответил"
+            raise _Problem(f"Microsoft {busy} ({response.status_code}), повторю",
+                           retry_after=_retry_after(response), detail=_graph_error(response, folder))
 
         data = response.json()
         messages += data.get("value", [])
@@ -349,11 +392,9 @@ def check_mailbox(mailbox: str, account: dict = None, panel: set = None):
         since = account["cursor"] - OVERLAP_SECONDS
         messages = [m for folder in FOLDERS for m in _list_folder(mailbox, token, folder, since)]
     except _Problem as problem:
-        if account.get("status") != ("reconnect" if problem.reconnect else "error") or account.get("error") != problem.text:
-            _update(mailbox, expect_token=account["refresh_token"],
-                    status="reconnect" if problem.reconnect else "error", error=problem.text)
-        logger.warning("Outlook %s: %s", mailbox, problem.text)
+        _failed(mailbox, account, problem)
         return
+    _backoff.pop(mailbox, None)
 
     seen = _seen(account)
     cursor = account["cursor"]
@@ -371,10 +412,31 @@ def check_mailbox(mailbox: str, account: dict = None, panel: set = None):
     if new or account.get("status") != "ok":
         # only what the next checks can still list needs remembering
         keep_from = cursor - OVERLAP_SECONDS - 60
-        _update(mailbox, cursor=cursor, seen=[[h, t] for h, t in seen.items() if t >= keep_from], status="ok", error=None)
+        _update(mailbox, cursor=cursor, seen=[[h, t] for h, t in seen.items() if t >= keep_from],
+                status="ok", error=None, failing_since=None)
     _last_check[mailbox] = time.time()
 
+# Marks a failed check. A failure that passes by itself also puts the mailbox's
+# next check off: the first time it's simply the next round, then 20 s, 40 s...
+# up to MAX_BACKOFF, or what Microsoft's Retry-After asks
+def _failed(mailbox: str, account: dict, problem: _Problem):
+    status = "reconnect" if problem.reconnect else "error"
+    if account.get("status") != status or account.get("error") != problem.text:
+        # failing since the first of the failures in a row
+        since = account.get("failing_since") if account.get("status") == "error" else None
+        _update(mailbox, expect_token=account["refresh_token"], status=status, error=problem.text,
+                failing_since=since or int(time.time()))
+
+    if not problem.reconnect:
+        failures = _backoff.get(mailbox, (0, 0))[0] + 1
+        delay = 0 if failures == 1 else min(POLL_SECONDS * 2 ** (failures - 2), MAX_BACKOFF)
+        _backoff[mailbox] = (failures, time.time() + max(delay, problem.retry_after))
+    logger.warning("Outlook %s: %s%s", mailbox, problem.text, f" ({problem.detail})" if problem.detail else "")
+
 def _check_safely(mailbox: str, account: dict, panel: set):
+    # a failing mailbox waits for its turn; the panel's own checks don't
+    if _backoff.get(mailbox, (0, 0))[1] > time.time():
+        return
     try:
         check_mailbox(mailbox, account, panel)
     except Exception:
