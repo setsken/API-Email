@@ -29,6 +29,10 @@ PRICE_END = "<p>Kitty Berg 🏔climber<br>@kitty_berg</p>" + footer
 PRICE_HTML = "<div><p>" + PRICE + "</p>" + a(SG, "Confirm") + PRICE_END + "</div>"
 PRICE_RU = "Привет! Автор изменил цену подписки с $0.00 на $5.00. Подтвердите, что хотите продолжить поддерживать автора по новой цене."
 
+# Proton's invitation to receive another mailbox's forwarded mail (made-up tokens)
+PROTON_ACCEPT = "https://account.proton.me/forwarding/accept?token=Zk81mQ2xR7pL0aN4"
+PROTON_DECLINE = "https://account.proton.me/forwarding/decline?token=Zk81mQ2xR7pL0aN4"
+
 # The real OnlyFans confirmation emails, with made-up tokens: the link says nothing
 # about confirming, its text is the link itself or "here"
 OF_REG = "https://onlyfans.com/action/email/registration/Ab12Cd34Ef56Gh78Ij90KlMn?signature=0f1e2d3c4b5a69788796a5b4c3d2e1f0aa"
@@ -148,6 +152,14 @@ CASES = [
     ("Confirm your email", "<p>Your subscription starts after this step.</p>" + a("https://x.com/verify/1", "Confirm") + footer, None, "https://x.com/verify/1"),
     ("Verify your email", "<p>Plans and prices are on our site.</p>" + a(SG, "Verify email") + footer, None, SG),
     ("Your code", "<p>Your code is 123456. See our new price list.</p>" + footer, "123456", None),
+    # a Proton mailbox asks to forward here: the accept button, not the decline one before it
+    ("box@proton.me wants to forward emails to you",
+     "<p>box@proton.me would like to forward their emails to you.</p>" + a(PROTON_DECLINE, "Decline forwarding") + a(PROTON_ACCEPT, "Accept forwarding") + footer,
+     None, PROTON_ACCEPT),
+    ("Запрос на пересылку", "<p>box@proton.me хочет пересылать вам письма.</p>" + a(PROTON_ACCEPT, "Принять пересылку") + footer, None, PROTON_ACCEPT),
+    # ...while offers and "forward to a friend" stay out
+    ("Special offer", "<p>Only today.</p>" + a("https://shop.test/offer/1", "Accept offer") + a("https://shop.test/share", "Forward to a friend") + footer, None, None),
+    ("Weekly news", "<p>We accept forwarded mail now.</p>" + footer, None, None),
 ]
 
 

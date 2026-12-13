@@ -77,8 +77,10 @@ _PRICE_CHANGE = re.compile(
 _URL =re.compile(r"https?://[^\s\"'<>]+")
 _ANCHOR = re.compile(r"""(?is)<a\b[^>]*?\bhref\s*=\s*["']([^"']+)["'][^>]*>(.*?)</a>""")
 
-# A link or button that confirms something: /emailverify/..., "Подтвердить почту"
-_CONFIRM_LINK = re.compile(r"(?i)verif|confirm|activat|validat|magic|подтверд|активир")
+# A link or button that confirms something: /emailverify/..., "Подтвердить почту",
+# or lets another mailbox forward here: Proton's "Accept forwarding"
+_CONFIRM_LINK = re.compile(r"(?i)verif|confirm|activat|validat|magic|подтверд|активир"
+                           r"|\baccept\w*\W+(?:\w+\W+){0,2}?forward|\bприн\w*\W+(?:\w+\W+){0,2}?пересыл")
 # One that only counts when the subject is about exactly that: "Reset your password"
 _ACTION_LINK = re.compile(r"(?i)log[\s-]?in|sign[\s-]?in|auth|token|reset|password|recover|войти|вход|сброс|восстанов")
 _ACTION_SUBJECT = re.compile(r"(?i)reset|recover|sign[- ]?in|log[- ]?in|вход|войти|сброс|восстанов")
