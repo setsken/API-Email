@@ -140,7 +140,7 @@ def run() -> int:
           response.status_code == 302 and f"{target.scheme}://{target.netloc}{target.path}" == outlook.AUTHORITY + "/authorize", response.headers.get("Location"))
     check("...as this app, coming back to the callback, asking to read mail for good",
           params["client_id"] == ["client-1"] and params["redirect_uri"] == ["http://localhost/admin/outlook/callback"]
-          and {"offline_access", "Mail.Read"} <= set(params["scope"][0].split()) and params["prompt"] == ["select_account"], params)
+          and {"offline_access", "Mail.Read"} <= set(params["scope"][0].split()) and params["prompt"] == ["login"], params)
     state = params["state"][0]
 
     check("callback with someone else's state is refused", "устарел" in query(callback(owner, state="forged", code="good-code"))["outlook_error"][0])
@@ -273,12 +273,12 @@ def run() -> int:
     admin_store.add_address(TWIN, "Fansly #7", folder["id"])
     pool = ThreadPoolExecutor(4)
 
-    params = query(connect(owner, address=BOX, target=TWIN, folder=folder["id"], fresh="1"))
-    check("connecting to a twin asks for that mailbox's password", params["login_hint"] == [BOX] and params["prompt"] == ["login"], params)
+    params = query(connect(owner, address=BOX, target=TWIN, folder=folder["id"]))
+    check("connecting to a twin asks to sign in to that mailbox", params["login_hint"] == [BOX] and params["prompt"] == ["login"], params)
     check("a twin that isn't in the panel is refused", "нет в списке" in query(connect(owner, address=BOX, target="nobody@example.test"))["outlook_error"][0])
     check("...and one outside the site's domains", "нет в списке" in query(connect(owner, address=BOX, target="someone@outlook.com"))["outlook_error"][0])
 
-    params = query(connect(owner, address=BOX, target=TWIN, folder=folder["id"], fresh="1"))
+    params = query(connect(owner, address=BOX, target=TWIN, folder=folder["id"]))
     microsoft.me = "Wrong.Box@hotmail.com"
     answer = query(callback(owner, state=params["state"][0], code="good-code"))
     check("signing in to another mailbox is refused, naming both",
@@ -286,7 +286,7 @@ def run() -> int:
     check("...and links nothing", "wrong.box@hotmail.com" not in outlook._read()["accounts"] and TWIN not in outlook.links())
 
     microsoft.me = "Fansly7@hotmail.com"
-    params = query(connect(owner, address=BOX, target=TWIN, folder=folder["id"], fresh="1"))
+    params = query(connect(owner, address=BOX, target=TWIN, folder=folder["id"]))
     answer = query(callback(owner, state=params["state"][0], code="good-code"))
     check("the right mailbox is linked to its twin", answer.get("outlook") == [BOX] and answer.get("outlook_target") == [TWIN], answer)
     check("...without a row of its own", not admin_store.find_address(BOX))
@@ -318,7 +318,7 @@ def run() -> int:
           response.status_code == 200 and admin_store.find_address(TWIN) and BOX not in outlook._read()["accounts"])
     check("unlinking again: nothing to unlink", owner.delete(f"/admin/api/outlook/{TWIN}").status_code == 404)
 
-    params = query(connect(owner, address=BOX, target=TWIN, fresh="1"))
+    params = query(connect(owner, address=BOX, target=TWIN))
     callback(owner, state=params["state"][0], code="good-code")
     owner.delete(f"/admin/api/addresses/{TWIN}")
     check("removing the twin disconnects its mailbox", BOX not in outlook._read()["accounts"] and not admin_store.find_address(TWIN))

@@ -140,10 +140,11 @@ def links() -> dict:
 
 # ---------- signing in ----------
 
-# The Microsoft sign-in page; it comes back to redirect_uri with a code. With
-# fresh, Microsoft asks for the password of login_hint's mailbox instead of
-# offering the accounts the browser is signed in to
-def authorize_url(state: str, redirect_uri: str, login_hint: str = None, fresh: bool = False) -> str:
+# The Microsoft sign-in page; it comes back to redirect_uri with a code. It always
+# asks to sign in, for login_hint's mailbox if given: the browser being signed in
+# to another Microsoft account (the owner's own, the previous mailbox) mustn't be
+# taken for the mailbox being connected
+def authorize_url(state: str, redirect_uri: str, login_hint: str = None) -> str:
     params = {
         "client_id": config.OUTLOOK_CLIENT_ID,
         "response_type": "code",
@@ -151,7 +152,7 @@ def authorize_url(state: str, redirect_uri: str, login_hint: str = None, fresh: 
         "redirect_uri": redirect_uri,
         "scope": SCOPES,
         "state": state,
-        "prompt": "login" if fresh else "select_account",
+        "prompt": "login",
     }
     if login_hint:
         params["login_hint"] = login_hint

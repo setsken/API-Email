@@ -208,7 +208,7 @@ def _twin_error(target: str):
 
 # Sends the owner to sign in to a mailbox. ?address= is the mailbox meant to sign
 # in (another one is refused), ?target= the twin it delivers to (without one the
-# mailbox gets its own row, in ?folder=), ?fresh=1 asks for its password straight away
+# mailbox gets its own row, in ?folder=)
 @bp.route('/outlook/connect')
 def outlook_connect():
     account = auth.current_user()
@@ -226,7 +226,7 @@ def outlook_connect():
 
     state = secrets.token_urlsafe(24)
     session["outlook"] = {"state": state, "folder": folder, "mailbox": mailbox, "target": target}
-    return redirect(outlook.authorize_url(state, _outlook_redirect_uri(), mailbox, fresh=request.args.get('fresh') == '1'))
+    return redirect(outlook.authorize_url(state, _outlook_redirect_uri(), mailbox))
 
 @bp.route('/outlook/callback')
 def outlook_callback():

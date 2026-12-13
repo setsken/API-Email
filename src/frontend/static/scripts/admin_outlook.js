@@ -266,6 +266,7 @@ const Outlook = (() => {
             card.append(UI.el('div', 'drawer-meta', current.password
                 ? 'Пароль скопируется при нажатии. На странице Microsoft вставьте его (Ctrl+V), войдите и нажмите «Принять». Потом вы вернётесь сюда, к следующему ящику.'
                 : 'Пароля в строке нет: введите его на странице Microsoft, затем нажмите «Принять».'));
+            card.append(UI.el('div', 'drawer-meta', `Если Microsoft предложит прислать код, нажмите «Используйте свой пароль». Или впишите ${current.target} и отправьте код: он придёт сюда, на этот адрес, и в Telegram.`));
 
             const actions = UI.el('div', 'card-actions');
             actions.append(
@@ -339,18 +340,15 @@ const Outlook = (() => {
     }
 
     // Goes to the Microsoft sign-in, which comes back to the panel. With a mailbox,
-    // Microsoft asks for that mailbox's password and the site accepts no other;
-    // with a target, the mailbox delivers to that twin
+    // Microsoft signs in that mailbox and the site accepts no other; with a target,
+    // the mailbox delivers to that twin
     function connect({ mailbox, target, folder } = {}) {
         if (!Panel.outlook.configured) {
             open();
             return;
         }
         const params = new URLSearchParams();
-        if (mailbox) {
-            params.set('address', mailbox);
-            params.set('fresh', '1');
-        }
+        if (mailbox) params.set('address', mailbox);
         if (target && target !== mailbox) params.set('target', target);
         if (folder) params.set('folder', folder);
         location.href = `/admin/outlook/connect?${params}`;
