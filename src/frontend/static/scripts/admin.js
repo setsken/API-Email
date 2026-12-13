@@ -14,6 +14,7 @@ document.addEventListener("DOMContentLoaded", () => {
     Telegram.init();
     Keys.init();
     Users.init();
+    Outlook.init();
     Views.init();
 
     document.querySelectorAll('.panel-tabs button').forEach(button => {

@@ -233,7 +233,10 @@ def save_email(email_json: dict, body_loaded: bool = True) -> bool:
     from_addr, to_addr, subject = email_json.get("From"), email_json["To"], email_json.get("Subject")
 
     if not inbox_handler.recv_email(email_json, keep_without_code=not body_loaded):
-        _log(f"Email dropped, no code or link: {from_addr} -> {to_addr}, subject: {subject}")
+        if email_json.get("Code") or email_json.get("Link"):
+            _log(f"Email skipped, the same code or link came minutes ago: {from_addr} -> {to_addr}, subject: {subject}")
+        else:
+            _log(f"Email dropped, no code or link: {from_addr} -> {to_addr}, subject: {subject}")
         return False
 
     _log(f"Email saved: {from_addr} -> {to_addr}, body length: {len(email_json['Body'])}")

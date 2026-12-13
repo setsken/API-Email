@@ -405,8 +405,9 @@ def _cmd_remove(chat: dict, args: str):
     if not entry or entry.get("folder") not in chat.get("folders", []):
         _send(chat_id, "Адреса нет в папках этой группы.")
         return
-    if entry.get("source") == "outlook":
-        _send(chat_id, "Это подключённый ящик Outlook: отключить его может только владелец, в панели.")
+    from . import outlook  # imported here: outlook imports the routes, which import this module
+    if entry.get("source") == "outlook" or address in outlook.links():
+        _send(chat_id, "К адресу подключён ящик Outlook: убрать его может только владелец, в панели.")
         return
 
     admin_store.remove_address(address)

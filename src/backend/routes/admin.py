@@ -71,15 +71,18 @@ def feed():
     state = admin_store.read_state()
     entries = auth.visible_addresses(g.user, state)
     counts = inbox_handler.count_emails([entry['address'] for entry in entries])
-    mailboxes = outlook.statuses() if any(entry.get('source') == 'outlook' for entry in entries) else {}
+    linked = outlook.links()
 
     addresses = []
     shown = []
     for entry in entries:
         row = {**entry, "folder": entry.get('folder'), "count": counts.get(entry['address'], 0)}
-        if entry.get('source') == 'outlook':
+        # the Outlook mailbox delivering to this address: its twin, or the mailbox itself
+        if entry['address'] in linked:
+            row["outlook"] = linked[entry['address']]
+        elif entry.get('source') == 'outlook':
             # a mailbox whose access is gone from the server waits for the owner to sign in again
-            row["outlook"] = mailboxes.get(entry['address']) or {"status": "reconnect", "error": "Ящик не подключён", "last_check": None}
+            row["outlook"] = {"mailbox": entry['address'], "status": "reconnect", "error": "Ящик не подключён", "last_check": None}
         addresses.append(row)
 
         if folder and entry.get('folder') != folder:
@@ -158,14 +161,28 @@ def update_address(address):
 @auth.panel_required
 def remove_address(address):
     entry = _visible_entry(address)
-    is_mailbox = entry is not None and entry.get('source') == 'outlook'
-    if is_mailbox and not g.user["is_owner"]:
-        return jsonify({"error": "Ящик Outlook может отключить только владелец"}), 403
+    has_mailbox = entry is not None and (entry.get('source') == 'outlook' or entry['address'] in outlook.links())
+    if has_mailbox and not g.user["is_owner"]:
+        return jsonify({"error": "К адресу подключён ящик Outlook: убрать его может только владелец"}), 403
 
     if not entry or not admin_store.remove_address(address):
         return jsonify({"error": "Адреса нет в списке"}), 404
-    if is_mailbox:
-        outlook.disconnect(entry['address'])
+    if has_mailbox:
+        outlook.disconnect_target(entry['address'])
+    return jsonify({"status": "ok"}), 200
+
+# Unlinks the Outlook mailbox of an address: the site stops fetching its mail. The
+# address stays, unless it was the mailbox's own row
+@bp.route('/api/outlook/<path:address>', methods=['DELETE'])
+@auth.owner_required
+def outlook_unlink(address):
+    address = address.strip().lower()
+    if not outlook.disconnect_target(address):
+        return jsonify({"error": "К адресу не подключён ящик Outlook"}), 404
+
+    entry = admin_store.find_address(address)
+    if entry and entry.get('source') == 'outlook':
+        admin_store.remove_address(address)
     return jsonify({"status": "ok"}), 200
 
 # ---------- Outlook mailboxes (owner only) ----------
@@ -180,22 +197,36 @@ def _outlook_redirect_uri() -> str:
 
 # Back to the panel with a message for it (?outlook= or ?outlook_error=), in the folder
 def _back_to_panel(folder: str = None, **message):
+    message = {key: value for key, value in message.items() if value}
     return redirect(url_for('admin.index', **message) + (f"#folder={folder}" if folder else ""))
 
-# Sends the owner to sign in to the mailbox to connect. ?folder= is where it goes,
-# ?address= suggests that mailbox when signing in again
+# The address a mailbox may deliver to: one on the site's domains, in the panel
+def _twin_error(target: str):
+    if target.rpartition('@')[2] not in config.DOMAINS or not admin_store.find_address(target):
+        return f"Адреса {target} нет в списке адресов"
+    return None
+
+# Sends the owner to sign in to a mailbox. ?address= is the mailbox meant to sign
+# in (another one is refused), ?target= the twin it delivers to (without one the
+# mailbox gets its own row, in ?folder=), ?fresh=1 asks for its password straight away
 @bp.route('/outlook/connect')
 def outlook_connect():
     account = auth.current_user()
     if not account or not account["is_owner"]:
         return redirect(url_for('admin.index'))
+
+    mailbox = request.args.get('address', '').strip().lower() or None
+    target = request.args.get('target', '').strip().lower() or None
+    folder = request.args.get('folder') or None
     if not outlook.enabled():
-        return _back_to_panel(outlook_error="Подключение Outlook не настроено: задайте OUTLOOK_CLIENT_ID и OUTLOOK_CLIENT_SECRET на сервере")
+        return _back_to_panel(folder, outlook_error="Подключение Outlook не настроено: задайте OUTLOOK_CLIENT_ID и OUTLOOK_CLIENT_SECRET на сервере",
+                              outlook_mailbox=mailbox or '')
+    if target and _twin_error(target):
+        return _back_to_panel(folder, outlook_error=_twin_error(target), outlook_mailbox=mailbox or '')
 
     state = secrets.token_urlsafe(24)
-    session["outlook_state"] = state
-    session["outlook_folder"] = request.args.get('folder') or None
-    return redirect(outlook.authorize_url(state, _outlook_redirect_uri(), request.args.get('address') or None))
+    session["outlook"] = {"state": state, "folder": folder, "mailbox": mailbox, "target": target}
+    return redirect(outlook.authorize_url(state, _outlook_redirect_uri(), mailbox, fresh=request.args.get('fresh') == '1'))
 
 @bp.route('/outlook/callback')
 def outlook_callback():
@@ -203,24 +234,31 @@ def outlook_callback():
     if not account or not account["is_owner"]:
         return redirect(url_for('admin.index'))
 
-    expected = session.pop("outlook_state", None)
-    folder = session.pop("outlook_folder", None)
-    if not expected or not hmac.compare_digest(expected, request.args.get('state', '')):
+    pending = session.pop("outlook", None) or {}
+    folder, mailbox, target = pending.get("folder"), pending.get("mailbox"), pending.get("target")
+    if not pending.get("state") or not hmac.compare_digest(pending["state"], request.args.get('state', '')):
         return _back_to_panel(outlook_error="Вход устарел, нажмите «Outlook» ещё раз")
+
+    # tells the panel which mailbox of a list the error is about
+    def failed(error):
+        return _back_to_panel(folder, outlook_error=error, outlook_mailbox=mailbox or '')
+
     if request.args.get('error'):
-        return _back_to_panel(folder, outlook_error=outlook.describe_sign_in_error(
-            request.args.get('error', ''), request.args.get('error_description', '')))
+        return failed(outlook.describe_sign_in_error(request.args.get('error', ''), request.args.get('error_description', '')))
+    if target and _twin_error(target):  # removed meanwhile
+        return failed(_twin_error(target))
 
-    address, error = outlook.finish_sign_in(request.args.get('code', ''), _outlook_redirect_uri())
+    connected, target, error = outlook.finish_sign_in(request.args.get('code', ''), _outlook_redirect_uri(), mailbox, target)
     if error:
-        return _back_to_panel(folder, outlook_error=error)
+        return failed(error)
 
-    if not admin_store.find_address(address):
-        _, error = admin_store.add_address(address, folder=folder, source="outlook")
+    # a mailbox without a twin gets its own row
+    if target == connected and not admin_store.find_address(connected):
+        _, error = admin_store.add_address(connected, folder=folder, source="outlook")
         if error:  # the folder was deleted meanwhile
             folder = None
-            admin_store.add_address(address, source="outlook")
-    return _back_to_panel(folder, outlook=address)
+            admin_store.add_address(connected, source="outlook")
+    return _back_to_panel(folder, outlook=connected, outlook_target=target if target != connected else '')
 
 @bp.route('/api/folders', methods=['POST'])
 @auth.owner_required

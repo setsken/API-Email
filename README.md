@@ -194,7 +194,9 @@ Commands in a linked group: `/add name@domain [note]` (the bot asks which folder
 
 ## Outlook mailboxes
 
-The owner can connect personal Outlook and Hotmail mailboxes. The site then fetches their new emails itself, every 20 seconds, from the Inbox and Junk Email, and treats them like mail from Resend: codes and links are kept and shown under the mailbox's own address, in its folder, in Telegram and in the API. This replaces forwarding rules, which Microsoft keeps turning off on personal mailboxes.
+The owner can connect personal Outlook and Hotmail mailboxes. The site then fetches their new emails itself, every 20 seconds, from the Inbox and Junk Email, and treats them like mail from Resend: codes and links are kept and go to the panel, Telegram and the API. This replaces forwarding rules, which Microsoft keeps turning off on personal mailboxes.
+
+A mailbox delivers to its **twin**: the address on one of the site's domains that its forwarding rule used to send to. Its mail is filed under the twin, so programs reading codes by that address through the API keep working. A mailbox connected without a twin gets a row of its own, under its Outlook address.
 
 **Setting it up, once:**
 1. Register an app at https://aka.ms/appregistrations (an app made for n8n will do). Its **Supported account types** must include personal Microsoft accounts.
@@ -202,11 +204,13 @@ The owner can connect personal Outlook and Hotmail mailboxes. The site then fetc
 3. In **Certificates & secrets**, make a client secret and copy its **Value**.
 4. Set `OUTLOOK_CLIENT_ID` (the app's **Application (client) ID**) and `OUTLOOK_CLIENT_SECRET` on the server, and deploy.
 
-**Connecting a mailbox:** press **Outlook** above the address list (in the folder it should go to), sign in to the mailbox and allow reading mail. The mailbox shows up in the list with an **Outlook** badge. Mail received in the ten minutes before connecting is fetched too.
+**Connecting mailboxes:** press **Outlook** above the address list and paste the list of mailboxes, a line each: the Outlook address, its password and its twin, in any order (`box@outlook.com:password twin@domain`). The twin can be left out when it has the same name before `@`, or when its note names the mailbox. The panel then goes through the list: each **Войти в ящик** copies the password and opens the Microsoft sign-in for that mailbox; paste the password, accept, and the panel comes back to the next one. Signing in to another mailbox than the one asked for is refused. The passwords stay in that browser tab only and are never sent to the site. Mail received in the ten minutes before connecting is fetched too.
 
-The badge turns yellow while checks fail (Microsoft busy, no connection; they are retried) and red when Microsoft no longer accepts the access, after a password change for example: then choose **Переподключить Outlook** in the mailbox's menu and sign in again. **Отключить ящик** in the same menu stops fetching and removes the mailbox from the list; the mailbox itself is not touched. Only the owner connects and disconnects mailboxes; users with the folder see the mailbox and its emails.
+The **Outlook** badge on an address turns yellow while checks fail (Microsoft busy, no connection; they are retried) and red when Microsoft no longer accepts the access, after a password change for example: choose **Переподключить Outlook** in its menu and sign in again. **Отвязать Outlook** stops fetching and keeps the address. Only the owner connects and unlinks mailboxes, and removes addresses that have one; users with the folder see the emails.
 
-The access to the mailboxes (refresh tokens) is kept in `outlook_accounts.json` next to the other data: keep it private. The site only asks to read mail (`Mail.Read`), never to send or change it. Mail of these mailboxes is never shown on the public temporary mail page, which serves only the site's own domains.
+When an old forwarding rule still works, the same code arrives twice, from Resend and from the mailbox: a code or link repeating one the address got within 3 minutes isn't stored or sent again.
+
+The access to the mailboxes (refresh tokens) is kept in `outlook_accounts.json` next to the other data: keep it private. The site only asks to read mail (`Mail.Read`), never to send or change it. Mail of Outlook addresses is never shown on the public temporary mail page, which serves only the site's own domains. The client secret expires (24 months at most): when every badge turns yellow with a message about `OUTLOOK_CLIENT_SECRET`, make a new secret in Azure and update the variable.
 
 ## Deploying on Railway
 

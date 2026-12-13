@@ -114,6 +114,28 @@ def _insert(conn: sqlite3.Connection, email: dict):
          email.get("Sent"), email.get("ContentType"), email.get("Code"), email.get("Link"), email.get("Body")),
     )
 
+# The same code or link to the same address within this many seconds is one
+# email that came twice: through an Outlook forwarding rule and from the
+# Outlook mailbox itself, for example
+REPEAT_WINDOW = 180
+
+def _is_repeat(conn: sqlite3.Connection, email: dict) -> bool:
+    conditions, params = [], []
+    if email.get("Code"):
+        conditions.append("code = ?")
+        params.append(email["Code"])
+    if email.get("Link"):
+        conditions.append("link = ?")
+        params.append(email["Link"])
+    if not conditions:
+        return False
+
+    timestamp = email.get("Timestamp") or 0
+    return conn.execute(
+        f"SELECT 1 FROM emails WHERE recipient = ? AND timestamp BETWEEN ? AND ? AND ({' OR '.join(conditions)}) LIMIT 1",
+        (email["To"], timestamp - REPEAT_WINDOW, timestamp + REPEAT_WINDOW, *params),
+    ).fetchone() is not None
+
 # Drops the oldest tenth of the emails once the data exceeds the maximum.
 # Freed space in the file is reused, so the file stops growing at that size
 def _trim(conn: sqlite3.Connection):
@@ -128,6 +150,7 @@ def _trim(conn: sqlite3.Connection):
 # Adds a new email to the inbox, if it has a code or a link: the service exists
 # for those and keeps nothing else. keep_without_code is for an email whose body
 # failed to load, so that a failure shows up instead of emails silently vanishing.
+# An email repeating one stored minutes ago isn't kept either (see REPEAT_WINDOW).
 # Returns False if the email was not kept
 def recv_email(email_json: dict, keep_without_code: bool = False) -> bool:
     if not email_json.get("To"):
@@ -142,6 +165,8 @@ def recv_email(email_json: dict, keep_without_code: bool = False) -> bool:
     email_json.setdefault("Id", uuid.uuid4().hex)
 
     with _db() as conn:
+        if _is_repeat(conn, email_json):
+            return False
         _trim(conn)
         _insert(conn, email_json)
 

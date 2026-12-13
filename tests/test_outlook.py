@@ -5,8 +5,8 @@ import os
 import sys
 import tempfile
 import time
-import types
 import urllib.parse
+from concurrent.futures import ThreadPoolExecutor
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 DATA = tempfile.mkdtemp(prefix="maildrop-outlook-test-")
@@ -43,6 +43,7 @@ class FakeMicrosoft:
         self.revoked = False
         self.graph_status = 200
         self.issued = 0
+        self.me = "Ivan.Test@outlook.com"
 
     def tokens(self):
         self.issued += 1
@@ -64,7 +65,7 @@ class FakeMicrosoft:
         self.calls.append(("GET", url, params))
         assert headers["Authorization"].startswith("Bearer at-")
         if url == outlook.GRAPH + "/me":
-            return Response(200, {"userPrincipalName": "Ivan.Test@outlook.com", "mail": None})
+            return Response(200, {"userPrincipalName": self.me, "mail": None})
 
         folder = url.rsplit("/mailFolders/", 1)[1].split("/")[0]
         if self.graph_status != 200:
@@ -90,7 +91,7 @@ def run() -> int:
             fails.append(name)
 
     microsoft = FakeMicrosoft()
-    outlook.requests = types.SimpleNamespace(post=microsoft.post, get=microsoft.get, RequestException=requests.RequestException)
+    outlook._http = lambda: microsoft
 
     sent = []
     telegram_bot._request = lambda method, **params: (sent.append((method, params)) or ({"message_id": 1}, None))
@@ -266,6 +267,90 @@ def run() -> int:
     response = owner.post("/admin/api/addresses", json={"address": "someone@hotmail.com"})
     check("typing an Outlook address in the form points to the Outlook button",
           response.status_code == 400 and "кнопкой «Outlook»" in response.get_json()["error"], response.get_json())
+
+    # ---------- a mailbox delivering to its twin ----------
+    TWIN, BOX = "twin7@example.test", "fansly7@hotmail.com"
+    admin_store.add_address(TWIN, "Fansly #7", folder["id"])
+    pool = ThreadPoolExecutor(4)
+
+    params = query(connect(owner, address=BOX, target=TWIN, folder=folder["id"], fresh="1"))
+    check("connecting to a twin asks for that mailbox's password", params["login_hint"] == [BOX] and params["prompt"] == ["login"], params)
+    check("a twin that isn't in the panel is refused", "нет в списке" in query(connect(owner, address=BOX, target="nobody@example.test"))["outlook_error"][0])
+    check("...and one outside the site's domains", "нет в списке" in query(connect(owner, address=BOX, target="someone@outlook.com"))["outlook_error"][0])
+
+    params = query(connect(owner, address=BOX, target=TWIN, folder=folder["id"], fresh="1"))
+    microsoft.me = "Wrong.Box@hotmail.com"
+    answer = query(callback(owner, state=params["state"][0], code="good-code"))
+    check("signing in to another mailbox is refused, naming both",
+          "wrong.box@hotmail.com" in answer["outlook_error"][0] and BOX in answer["outlook_error"][0] and answer["outlook_mailbox"] == [BOX], answer)
+    check("...and links nothing", "wrong.box@hotmail.com" not in outlook._read()["accounts"] and TWIN not in outlook.links())
+
+    microsoft.me = "Fansly7@hotmail.com"
+    params = query(connect(owner, address=BOX, target=TWIN, folder=folder["id"], fresh="1"))
+    answer = query(callback(owner, state=params["state"][0], code="good-code"))
+    check("the right mailbox is linked to its twin", answer.get("outlook") == [BOX] and answer.get("outlook_target") == [TWIN], answer)
+    check("...without a row of its own", not admin_store.find_address(BOX))
+    twin_row = next(a for a in owner.get("/admin/api/feed").get_json()["addresses"] if a["address"] == TWIN)
+    check("feed: the twin shows its mailbox", twin_row.get("outlook", {}).get("mailbox") == BOX and twin_row["outlook"]["status"] == "ok", twin_row)
+
+    microsoft.folders = {"inbox": [message("t-1", "Your code is 313131", "<p>Your code is 313131</p>", time.time() - 5)], "junkemail": []}
+    sent.clear()
+    outlook.check_all(pool)
+    check("the mailbox's mail lands under the twin",
+          [e["Code"] for e in inbox_handler.get_inbox(TWIN)] == ["313131"] and not inbox_handler.get_inbox(BOX))
+    check("...and goes to Telegram as the twin, with its note",
+          any("313131" in p["text"] and TWIN in p["text"] and "Fansly #7" in p["text"] for m, p in sent if m == "sendMessage"), sent)
+
+    api.fetch_email_content = lambda email_id, retries=3: {"html": "<p>Your code is 313131</p>", "text": ""}
+    sent.clear()
+    api.process_received_email({"from": BOX, "to": [TWIN], "subject": "FW: Your code is 313131", "email_id": "fw"})
+    check("the same code forwarded by an old rule isn't stored or sent twice", len(inbox_handler.get_inbox(TWIN)) == 1 and not sent, sent)
+    check("...and the log says why", "the same code or link came minutes ago" in open(api.DEBUG_LOG, encoding="utf-8").read())
+    microsoft.folders = {"inbox": [], "junkemail": []}
+
+    check("a user can't remove a twin with a mailbox", user.delete(f"/admin/api/addresses/{TWIN}").status_code == 403)
+    sent.clear()
+    telegram_bot._cmd_remove(admin_store.find_chat(-100), TWIN)
+    check("nor can the Telegram group", admin_store.find_address(TWIN) and "владелец" in sent[-1][1]["text"], sent)
+    check("a user can't unlink the mailbox", user.delete(f"/admin/api/outlook/{TWIN}").status_code == 403)
+    response = owner.delete(f"/admin/api/outlook/{TWIN}")
+    check("the owner unlinks it: the twin stays, the mailbox is disconnected",
+          response.status_code == 200 and admin_store.find_address(TWIN) and BOX not in outlook._read()["accounts"])
+    check("unlinking again: nothing to unlink", owner.delete(f"/admin/api/outlook/{TWIN}").status_code == 404)
+
+    params = query(connect(owner, address=BOX, target=TWIN, fresh="1"))
+    callback(owner, state=params["state"][0], code="good-code")
+    owner.delete(f"/admin/api/addresses/{TWIN}")
+    check("removing the twin disconnects its mailbox", BOX not in outlook._read()["accounts"] and not admin_store.find_address(TWIN))
+
+    # a record from the first version kept whole ids of seen emails
+    admin_store.add_address(TWIN, "", folder["id"])
+    outlook._write({"accounts": {BOX: {"refresh_token": "rt-x", "connected": 1, "target": TWIN, "cursor": int(time.time()),
+                                       "seen": ["<old@site.test>"], "status": "ok", "error": None}}})
+    microsoft.folders = {"inbox": [message("old", "Your code is 121212", "<p>Your code is 121212</p>", time.time() - 3, internet_id="<old@site.test>")], "junkemail": []}
+    outlook.check_all(pool)
+    check("seen emails kept by the first version are still known", not any(e["Code"] == "121212" for e in inbox_handler.get_inbox(TWIN)))
+
+    # ---------- a few hundred mailboxes ----------
+    many = 209
+    accounts = {}
+    for n in range(many):
+        admin_store.add_address(f"bulk{n}@other.test", "", folder["id"])
+        accounts[f"bulk{n}@hotmail.com"] = {"refresh_token": f"rt-bulk-{n}", "connected": 1, "target": f"bulk{n}@other.test",
+                                            "cursor": int(time.time()) - 60, "seen": [], "status": "ok", "error": None}
+    outlook._write({"accounts": accounts})
+    microsoft.folders = {"inbox": [message("bulk", "Your code is 777001", "<p>Your code is 777001</p>", time.time() - 2)], "junkemail": []}
+    sent.clear()
+    started = time.time()
+    outlook.check_all(ThreadPoolExecutor(outlook.WORKERS))
+    took = time.time() - started
+    delivered = sum(1 for n in range(many) if [e["Code"] for e in inbox_handler.get_inbox(f"bulk{n}@other.test")] == ["777001"])
+    check(f"{many} mailboxes in one round: each gets its email (took {took:.1f}s)", delivered == many and took < 15, delivered)
+    size = os.path.getsize(config.OUTLOOK_FILE)
+    check(f"...and their record stays small ({size // 1024} KB)", size < 150_000, size)
+    outlook.check_all(ThreadPoolExecutor(outlook.WORKERS))
+    check("...and nothing comes twice", sum(len(inbox_handler.get_inbox(f"bulk{n}@other.test")) for n in range(many)) == many)
+    outlook._write({"accounts": {}})
 
     # ---------- mail from Resend still goes the same way ----------
     admin_store.add_address("box@example.test", folder=folder["id"])

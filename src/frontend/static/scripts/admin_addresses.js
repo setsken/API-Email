@@ -9,18 +9,12 @@ const Addresses = (() => {
     const placeholder = document.getElementById('address-placeholder');
     const total = document.getElementById('address-total');
     const tabCount = document.getElementById('tab-address-count');
-    const outlookButton = document.getElementById('outlook-connect');
 
     let search = '';
     let renderedFolder; // the folder whose loaded list is on screen
 
     function init() {
         addressInput.placeholder = `name@${Panel.domains[0] || 'domain'}`;
-
-        // only the owner connects Outlook mailboxes
-        outlookButton.hidden = !Panel.outlook;
-        outlookButton.addEventListener('click', () => connectOutlook(Panel.activeFolder || folderSelect.value));
-        showOutlookResult();
 
         form.addEventListener('submit', onAdd);
         // note and folder stay open while something is typed in
@@ -117,7 +111,7 @@ const Addresses = (() => {
                 meta = UI.el('span', 'addr-meta');
                 main.append(meta);
             }
-            meta.replaceChildren(...[entry.outlook && outlookBadge(entry.outlook), entry.note && UI.el('span', 'addr-note', entry.note)].filter(Boolean));
+            meta.replaceChildren(...[entry.outlook && outlookBadge(entry.outlook, entry.address), entry.note && UI.el('span', 'addr-note', entry.note)].filter(Boolean));
         }
 
         const count = row.querySelector('.addr-count');
@@ -126,47 +120,35 @@ const Addresses = (() => {
     }
 
     // "Outlook" in the colour of the mailbox's state; the tooltip tells the details
-    function outlookBadge(mailbox) {
+    function outlookBadge(link, address) {
         const labels = { ok: 'Outlook', error: 'Outlook · сбой', reconnect: 'Outlook · переподключите' };
-        const badge = UI.el('span', `addr-badge ${mailbox.status}`, labels[mailbox.status] || 'Outlook');
+        const badge = UI.el('span', `addr-badge ${link.status}`, labels[link.status] || 'Outlook');
 
-        const lines = ['Подключённый ящик Outlook: сайт сам забирает из него новые письма'];
-        if (mailbox.error) lines.push(mailbox.error);
-        if (mailbox.last_check) lines.push(`Проверен: ${UI.formatTime(Math.floor(mailbox.last_check))}`);
+        const lines = [link.mailbox === address
+            ? 'Подключённый ящик Outlook: сайт сам забирает из него новые письма'
+            : `Ящик Outlook ${link.mailbox}: сайт сам забирает из него новые письма и кладёт сюда`];
+        if (link.error) lines.push(link.error);
+        if (link.last_check) lines.push(`Проверен: ${UI.formatTime(Math.floor(link.last_check))}`);
         badge.title = lines.join('\n');
         return badge;
     }
 
-    // Goes to the Microsoft sign-in, which comes back to the panel. With an address
-    // it's that mailbox signing in again, and it stays where it is
-    function connectOutlook(folder, address) {
-        if (!Panel.outlook.configured) {
-            UI.dialog({
-                title: 'Outlook не настроен',
-                text: 'Чтобы подключать ящики Outlook, задайте на сервере переменные OUTLOOK_CLIENT_ID и OUTLOOK_CLIENT_SECRET (приложение в Azure). Как это сделать, написано в README, в разделе «Outlook mailboxes».',
-                confirmText: 'Понятно',
-                hideCancel: true,
-            });
-            return;
+    // stops fetching a twin's Outlook mailbox; the address stays
+    async function unlinkOutlook(entry) {
+        const confirmed = await UI.dialog({
+            title: 'Отвязать ящик Outlook?',
+            text: `Письма из ${entry.outlook.mailbox} перестанут приходить на ${entry.address}. Сам адрес останется в списке, а ящик можно подключить снова.`,
+            confirmText: 'Отвязать',
+            danger: true,
+        });
+        if (!confirmed) return;
+
+        try {
+            await Panel.api('DELETE', `/admin/api/outlook/${encodeURIComponent(entry.address)}`);
+            await Panel.refresh();
+        } catch (e) {
+            UI.toast(e.message, 'error');
         }
-
-        const params = new URLSearchParams();
-        if (folder) params.set('folder', folder);
-        if (address) params.set('address', address);
-        location.href = `/admin/outlook/connect?${params}`;
-    }
-
-    // The sign-in came back with ?outlook=address or ?outlook_error=text
-    function showOutlookResult() {
-        const params = new URLSearchParams(location.search);
-        if (!params.has('outlook') && !params.has('outlook_error')) return;
-
-        if (params.has('outlook')) {
-            UI.toast(`Ящик ${params.get('outlook')} подключён. Новые письма из него появятся здесь в течение 20 секунд`, 'ok');
-        } else {
-            UI.dialog({ title: 'Outlook не подключён', text: params.get('outlook_error'), confirmText: 'Понятно', hideCancel: true });
-        }
-        history.replaceState(null, '', location.pathname + location.hash);
     }
 
     // A right click on this element opens the address menu at the pointer
@@ -188,9 +170,15 @@ const Addresses = (() => {
             { label: entry.note ? 'Изменить заметку' : 'Добавить заметку', icon: 'edit', onClick: () => editNote(entry) },
         ];
 
+        const ownMailbox = entry.outlook && entry.outlook.mailbox === entry.address;
         if (entry.outlook && Panel.outlook) {
             if (entry.outlook.error) items.push({ caption: entry.outlook.error });
-            items.push({ label: 'Переподключить Outlook', icon: 'refresh', onClick: () => connectOutlook(entry.folder, entry.address) });
+            items.push({
+                label: 'Переподключить Outlook',
+                icon: 'refresh',
+                onClick: () => Outlook.connect({ mailbox: entry.outlook.mailbox, target: entry.address, folder: entry.folder }),
+            });
+            if (!ownMailbox) items.push({ label: 'Отвязать Outlook', icon: 'x', onClick: () => unlinkOutlook(entry) });
         }
 
         const targets = Panel.me.is_owner ? [...Panel.folders, { id: null, name: 'Без папки' }] : Panel.folders;
@@ -206,10 +194,10 @@ const Addresses = (() => {
             });
         }
 
-        // a mailbox is the owner's to disconnect
+        // an address with a mailbox is the owner's to remove
         if (!entry.outlook || Panel.outlook) {
             items.push({ separator: true }, {
-                label: entry.outlook ? 'Отключить ящик' : 'Убрать из списка',
+                label: ownMailbox ? 'Отключить ящик' : 'Убрать из списка',
                 icon: 'trash',
                 danger: true,
                 onClick: () => remove(entry),
@@ -267,14 +255,16 @@ const Addresses = (() => {
     }
 
     async function remove(entry) {
-        const confirmed = await UI.dialog(entry.outlook ? {
+        const ownMailbox = entry.outlook && entry.outlook.mailbox === entry.address;
+        const confirmed = await UI.dialog(ownMailbox ? {
             title: 'Отключить ящик Outlook?',
             text: `${entry.address}. Сайт перестанет забирать из него письма и уберёт его из списка. Сам ящик и письма в нём не изменятся, подключить его можно снова.`,
             confirmText: 'Отключить',
             danger: true,
         } : {
             title: 'Убрать адрес из списка?',
-            text: `${entry.address}. Коды с него перестанут приходить, а письма снова будут видны на публичной странице любому, кто знает адрес.`,
+            text: `${entry.address}. Коды с него перестанут приходить, а письма снова будут видны на публичной странице любому, кто знает адрес.`
+                + (entry.outlook ? ` Ящик Outlook ${entry.outlook.mailbox} будет отвязан.` : ''),
             confirmText: 'Убрать',
             danger: true,
         });
