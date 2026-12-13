@@ -18,6 +18,9 @@ import threading
 bp = Blueprint('api', __name__)
 logger = logging.getLogger(__name__)
 logging.basicConfig(level=logging.DEBUG, stream=sys.stderr, force=True)
+# urllib3 logs the address of every request at DEBUG, and the Telegram Bot API
+# addresses hold the bot token
+logging.getLogger("urllib3").setLevel(logging.WARNING)
 
 # Store last webhook payload for debugging
 _last_webhook_payload = {}
