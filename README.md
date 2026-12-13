@@ -170,6 +170,8 @@ Because a missed code or link loses the email, detection (`src/backend/code_extr
 
 Addresses are grouped into folders: the tabs at the top switch between all addresses and a single folder. An address added while a folder is open goes into it; the menu of an address (the three dots or a right click on it) copies it, changes its note, moves it or removes it. Deleting a folder keeps its addresses, just without a folder.
 
+**Many addresses at once:** drop a text file on the address list, or pick one with the button next to **+**. Every address in it on the site's domains goes into the open folder (or the one chosen in the form), the same way as one typed in: an address in another folder moves here. A message then counts the added ones, those already there, and the skipped ones (other domains, typos).
+
 The switch in the top bar changes the view: **Панель**, **Сплит** (temporary mail on the left, the panel on the right) and **Почта** (temporary mail only).
 
 **Users.** The owner creates users under **Пользователи**, gives each a password and chooses their folders. A user sees only those folders with their addresses and emails, and can add addresses, link Telegram groups and create API keys, all limited to them. Only the owner creates folders. There are no logins: the password alone tells who is logging in, so passwords must be unique.

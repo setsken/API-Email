@@ -585,6 +585,35 @@
     padding: 0 0.65rem;
 }
 
+/* a file dragged over the address column */
+.col-addresses {
+    position: relative;
+}
+
+.drop-overlay {
+    position: absolute;
+    inset: 0.5rem;
+    z-index: 5;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 1.5rem;
+    background-color: rgba(23, 20, 28, 0.88);
+    border: 2px dashed var(--primary);
+    border-radius: var(--radius);
+    color: var(--primary-text);
+    font-size: 0.95rem;
+    font-weight: 600;
+    text-align: center;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.15s ease;
+}
+
+.col-addresses.dropping .drop-overlay {
+    opacity: 1;
+}
+
 /* note and folder fold out while the form is in use */
 .add-more {
     display: grid;

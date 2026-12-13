@@ -121,6 +121,54 @@ def add_address(address: str, note: str = "", folder: str = None, allowed_folder
 
     return None, None
 
+# Adds many addresses into one folder at once (from a file), each the way
+# add_address adds one: an address listed in another folder moves here, with the
+# same limits. Returns ({"added", "moved", "present", "skipped": {reason: count}}, None)
+# or (None, error). Reasons: "invalid", "domain" (not served), "elsewhere" (in a
+# folder the account may not take it from)
+def add_addresses(addresses: list, folder: str = None, allowed_folders=None, take_unfoldered: bool = True):
+    folder = folder or None
+    result = {"added": 0, "moved": 0, "present": 0, "skipped": {}}
+
+    def skip(reason):
+        result["skipped"][reason] = result["skipped"].get(reason, 0) + 1
+
+    with _state_lock:
+        state = read_state()
+        if folder and not _find_folder(state, folder):
+            return None, "Папка не найдена"
+
+        index = {entry["address"]: entry for entry in state["addresses"]}
+        now = int(time.time())
+        for address in dict.fromkeys(str(a).strip().lower() for a in addresses):
+            if not ADDRESS_RE.match(address):
+                skip("invalid")
+                continue
+            if address.split("@")[1] not in config.DOMAINS:
+                skip("domain")
+                continue
+
+            existing = index.get(address)
+            if not existing:
+                entry = {"address": address, "note": "", "added": now, "folder": folder}
+                state["addresses"].append(entry)
+                index[address] = entry
+                result["added"] += 1
+            elif existing.get("folder") == folder or not folder:
+                result["present"] += 1
+            else:
+                current = existing.get("folder")
+                if allowed_folders is not None and (current and current not in allowed_folders or not current and not take_unfoldered):
+                    skip("elsewhere")
+                    continue
+                existing["folder"] = folder
+                result["moved"] += 1
+
+        if result["added"] or result["moved"]:
+            _write_state(state)
+
+    return result, None
+
 # Removes an address from the list. Returns False if it was not there
 def remove_address(address: str) -> bool:
     address = address.strip().lower()

@@ -131,6 +131,36 @@ def add_address():
         return jsonify({"error": error}), 400
     return jsonify({"status": "ok", "message": message}), 200
 
+# Most addresses one request may add, a few thousand lines of a file
+BULK_MAX = 5000
+
+# Many addresses at once, from a file: {"addresses": [...], "folder": id}. The
+# answer counts the added, moved, already present and skipped ones
+@bp.route('/api/addresses/bulk', methods=['POST'])
+@auth.panel_required
+def add_addresses_bulk():
+    data = _json_body()
+    addresses = data.get('addresses')
+    folder = data.get('folder') or None
+    if not isinstance(addresses, list) or not addresses:
+        return jsonify({"error": "В файле нет адресов"}), 400
+    if len(addresses) > BULK_MAX:
+        return jsonify({"error": f"Слишком много адресов за раз: не больше {BULK_MAX}"}), 400
+
+    if g.user["is_owner"]:
+        result, error = admin_store.add_addresses(addresses, folder)
+    else:
+        # a user's addresses always go into one of their folders
+        if not folder and len(g.user["folders"]) == 1:
+            folder = next(iter(g.user["folders"]))
+        if not auth.can_use_folder(g.user, folder):
+            return jsonify({"error": "Выберите свою папку"}), 400
+        result, error = admin_store.add_addresses(addresses, folder, allowed_folders=g.user["folders"], take_unfoldered=False)
+
+    if error:
+        return jsonify({"error": error}), 400
+    return jsonify(result), 200
+
 # Changes an address: {"folder": id} moves it ({"folder": null} takes it out of
 # folders, for the owner only), {"note": text} changes its note
 @bp.route('/api/addresses/<path:address>', methods=['PATCH'])

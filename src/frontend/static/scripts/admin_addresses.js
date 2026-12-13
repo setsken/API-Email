@@ -10,6 +10,14 @@ const Addresses = (() => {
     const total = document.getElementById('address-total');
     const tabCount = document.getElementById('tab-address-count');
 
+    const column = document.querySelector('.col-addresses');
+    const fileButton = document.getElementById('add-file');
+    const fileInput = document.getElementById('add-file-input');
+
+    const EMAIL_RE = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g;
+    // a list of addresses is small; this keeps a wrong file from being read whole
+    const MAX_FILE_SIZE = 5 * 1024 * 1024;
+
     let search = '';
     let renderedFolder; // the folder whose loaded list is on screen
 
@@ -17,6 +25,7 @@ const Addresses = (() => {
         addressInput.placeholder = `name@${Panel.domains[0] || 'domain'}`;
 
         form.addEventListener('submit', onAdd);
+        initFiles();
         // note and folder stay open while something is typed in
         addressInput.addEventListener('input', () => {
             form.classList.toggle('filled', addressInput.value !== '');
@@ -54,6 +63,110 @@ const Addresses = (() => {
         } else {
             placeholder.textContent = 'Список пуст. Добавьте адрес, и письма на него будут появляться справа.';
         }
+    }
+
+    // ---------- addresses from a file ----------
+
+    // A text file dropped on the column, or picked with the button next to "+",
+    // adds every address in it to the folder new addresses go to
+    function initFiles() {
+        fileButton.addEventListener('click', () => fileInput.click());
+        fileInput.addEventListener('change', () => {
+            addFromFiles([...fileInput.files]);
+            fileInput.value = '';
+        });
+
+        const overlay = UI.el('div', 'drop-overlay');
+        column.append(overlay);
+
+        const carriesFiles = event => [...(event.dataTransfer?.types || [])].includes('Files');
+        // dragenter and dragleave also fire for every child the file passes over
+        let depth = 0;
+
+        column.addEventListener('dragenter', event => {
+            if (!carriesFiles(event)) return;
+            event.preventDefault();
+            depth += 1;
+            const folder = targetFolder();
+            overlay.textContent = `Отпустите файл: адреса из него добавятся ${folder ? `в папку «${Panel.folderName(folder)}»` : 'в список без папки'}`;
+            column.classList.add('dropping');
+        });
+        column.addEventListener('dragover', event => {
+            if (!carriesFiles(event)) return;
+            event.preventDefault();
+            event.dataTransfer.dropEffect = 'copy';
+        });
+        column.addEventListener('dragleave', () => {
+            depth = Math.max(0, depth - 1);
+            if (depth === 0) column.classList.remove('dropping');
+        });
+        column.addEventListener('drop', event => {
+            if (!carriesFiles(event)) return;
+            event.preventDefault();
+            depth = 0;
+            column.classList.remove('dropping');
+            addFromFiles([...event.dataTransfer.files]);
+        });
+
+        // a file dropped elsewhere on the page shouldn't open in the browser instead
+        window.addEventListener('dragover', event => {
+            if (carriesFiles(event)) event.preventDefault();
+        });
+        window.addEventListener('drop', event => {
+            if (carriesFiles(event)) event.preventDefault();
+        });
+    }
+
+    // where new addresses go: the open folder, or the one chosen in the form
+    function targetFolder() {
+        return Panel.activeFolder || folderSelect.value || null;
+    }
+
+    async function addFromFiles(files) {
+        if (files.length === 0) return;
+        if (files.some(file => file.size > MAX_FILE_SIZE)) {
+            UI.toast('Файл слишком большой для списка адресов', 'error');
+            return;
+        }
+
+        let texts;
+        try {
+            texts = await Promise.all(files.map(file => file.text()));
+        } catch {
+            UI.toast('Не удалось прочитать файл', 'error');
+            return;
+        }
+
+        const addresses = [...new Set(texts.join('\n').match(EMAIL_RE)?.map(address => address.toLowerCase()) || [])];
+        const name = files.length === 1 ? files[0].name : `${files.length} файла`;
+        if (addresses.length === 0) {
+            UI.toast(`${name}: адресов не найдено`, 'error');
+            return;
+        }
+
+        const folder = targetFolder();
+        try {
+            const result = await Panel.api('POST', '/admin/api/addresses/bulk', { addresses, folder });
+            UI.toast(`${name}: ${describeResult(result)}`, result.added || result.moved ? 'ok' : '');
+            await Panel.refresh();
+        } catch (e) {
+            UI.toast(e.message, 'error');
+        }
+    }
+
+    // "добавлено 150, уже были 56, пропущено 2 (не наши домены)"
+    function describeResult({ added, moved, present, skipped }) {
+        const reasons = { domain: 'не наши домены', invalid: 'с ошибкой', elsewhere: 'в чужих папках' };
+        const skippedTotal = Object.values(skipped).reduce((sum, count) => sum + count, 0);
+
+        const parts = [`добавлено ${added}`];
+        if (moved) parts.push(`перенесено из других папок ${moved}`);
+        if (present) parts.push(`уже были ${present}`);
+        if (skippedTotal) {
+            const why = Object.entries(skipped).map(([reason, count]) => `${reasons[reason] || reason}: ${count}`).join(', ');
+            parts.push(`пропущено ${skippedTotal} (${why})`);
+        }
+        return parts.join(', ');
     }
 
     // inside a folder new addresses go there; in "all addresses" the folder is chosen here
