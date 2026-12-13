@@ -1,8 +1,10 @@
 from flask import Blueprint, g, render_template, request, jsonify, session, redirect, url_for
+import hmac
+import re
 import secrets
 import time
 import config
-from .. import inbox_handler, admin_store, auth, telegram_bot
+from .. import inbox_handler, admin_store, auth, telegram_bot, outlook
 
 bp = Blueprint('admin', __name__, url_prefix='/admin')
 
@@ -19,7 +21,11 @@ def index():
     if not account:
         return render_template('admin_login.html', enabled=True)
 
-    boot = {"me": {"name": account["name"], "is_owner": account["is_owner"]}, "domains": config.DOMAINS}
+    boot = {
+        "me": {"name": account["name"], "is_owner": account["is_owner"]},
+        "domains": config.DOMAINS,
+        "outlook": {"configured": outlook.enabled()} if account["is_owner"] else None,
+    }
     return render_template('admin.html', boot=boot)
 
 @bp.route('/login', methods=['POST'])
@@ -65,11 +71,16 @@ def feed():
     state = admin_store.read_state()
     entries = auth.visible_addresses(g.user, state)
     counts = inbox_handler.count_emails([entry['address'] for entry in entries])
+    mailboxes = outlook.statuses() if any(entry.get('source') == 'outlook' for entry in entries) else {}
 
     addresses = []
     shown = []
     for entry in entries:
-        addresses.append({**entry, "folder": entry.get('folder'), "count": counts.get(entry['address'], 0)})
+        row = {**entry, "folder": entry.get('folder'), "count": counts.get(entry['address'], 0)}
+        if entry.get('source') == 'outlook':
+            # a mailbox whose access is gone from the server waits for the owner to sign in again
+            row["outlook"] = mailboxes.get(entry['address']) or {"status": "reconnect", "error": "Ящик не подключён", "last_check": None}
+        addresses.append(row)
 
         if folder and entry.get('folder') != folder:
             continue
@@ -112,6 +123,8 @@ def add_address():
         message, error = admin_store.add_address(str(data.get('address', '')), str(data.get('note', '')), folder,
                                                  allowed_folders=g.user["folders"], take_unfoldered=False)
     if error:
+        if OUTLOOK_DOMAIN.search(str(data.get('address', '')).strip().lower()):
+            error += ". Ящики Outlook подключает владелец кнопкой «Outlook» над списком адресов"
         return jsonify({"error": error}), 400
     return jsonify({"status": "ok", "message": message}), 200
 
@@ -144,9 +157,70 @@ def update_address(address):
 @bp.route('/api/addresses/<path:address>', methods=['DELETE'])
 @auth.panel_required
 def remove_address(address):
-    if not _visible_entry(address) or not admin_store.remove_address(address):
+    entry = _visible_entry(address)
+    is_mailbox = entry is not None and entry.get('source') == 'outlook'
+    if is_mailbox and not g.user["is_owner"]:
+        return jsonify({"error": "Ящик Outlook может отключить только владелец"}), 403
+
+    if not entry or not admin_store.remove_address(address):
         return jsonify({"error": "Адреса нет в списке"}), 404
+    if is_mailbox:
+        outlook.disconnect(entry['address'])
     return jsonify({"status": "ok"}), 200
+
+# ---------- Outlook mailboxes (owner only) ----------
+
+# Addresses of personal Microsoft mailboxes: outlook.com, hotmail.co.uk, live.com...
+OUTLOOK_DOMAIN = re.compile(r"@(outlook|hotmail|live|msn)\.[a-z.]+$")
+
+# Where Microsoft sends the owner back after signing in. It must be listed among
+# the redirect URIs of the app in Azure exactly like this
+def _outlook_redirect_uri() -> str:
+    return (config.PUBLIC_URL or request.host_url.rstrip('/')) + url_for('admin.outlook_callback')
+
+# Back to the panel with a message for it (?outlook= or ?outlook_error=), in the folder
+def _back_to_panel(folder: str = None, **message):
+    return redirect(url_for('admin.index', **message) + (f"#folder={folder}" if folder else ""))
+
+# Sends the owner to sign in to the mailbox to connect. ?folder= is where it goes,
+# ?address= suggests that mailbox when signing in again
+@bp.route('/outlook/connect')
+def outlook_connect():
+    account = auth.current_user()
+    if not account or not account["is_owner"]:
+        return redirect(url_for('admin.index'))
+    if not outlook.enabled():
+        return _back_to_panel(outlook_error="Подключение Outlook не настроено: задайте OUTLOOK_CLIENT_ID и OUTLOOK_CLIENT_SECRET на сервере")
+
+    state = secrets.token_urlsafe(24)
+    session["outlook_state"] = state
+    session["outlook_folder"] = request.args.get('folder') or None
+    return redirect(outlook.authorize_url(state, _outlook_redirect_uri(), request.args.get('address') or None))
+
+@bp.route('/outlook/callback')
+def outlook_callback():
+    account = auth.current_user()
+    if not account or not account["is_owner"]:
+        return redirect(url_for('admin.index'))
+
+    expected = session.pop("outlook_state", None)
+    folder = session.pop("outlook_folder", None)
+    if not expected or not hmac.compare_digest(expected, request.args.get('state', '')):
+        return _back_to_panel(outlook_error="Вход устарел, нажмите «Outlook» ещё раз")
+    if request.args.get('error'):
+        return _back_to_panel(folder, outlook_error=outlook.describe_sign_in_error(
+            request.args.get('error', ''), request.args.get('error_description', '')))
+
+    address, error = outlook.finish_sign_in(request.args.get('code', ''), _outlook_redirect_uri())
+    if error:
+        return _back_to_panel(folder, outlook_error=error)
+
+    if not admin_store.find_address(address):
+        _, error = admin_store.add_address(address, folder=folder, source="outlook")
+        if error:  # the folder was deleted meanwhile
+            folder = None
+            admin_store.add_address(address, source="outlook")
+    return _back_to_panel(folder, outlook=address)
 
 @bp.route('/api/folders', methods=['POST'])
 @auth.owner_required

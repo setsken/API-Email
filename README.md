@@ -18,6 +18,7 @@
 - [Connecting to your domain](#connecting-to-your-domain)
   - [Taking a domain out of use](#taking-a-domain-out-of-use)
 - [Configuration](#configuration)
+- [Outlook mailboxes](#outlook-mailboxes)
 - [Sending](#sending)
 - [API Reference](#api-reference)
 - [License](#license)
@@ -154,6 +155,8 @@ Edit .env to change these or set environment variables if you are using docker. 
 | `TELEGRAM_BOT_TOKEN`  | Optional. Token from @BotFather; turns on the Telegram bot. |
 | `PUBLIC_URL`          | Optional. Public address of the site for the Telegram webhook; on Railway `RAILWAY_PUBLIC_DOMAIN` is used. |
 | `TELEGRAM_API_URL`    | Optional. Proxy for Bot API calls instead of `https://api.telegram.org` (see below). |
+| `OUTLOOK_CLIENT_ID`   | Optional. Application (client) ID of the Azure app that connects Outlook mailboxes (see [Outlook mailboxes](#outlook-mailboxes)). |
+| `OUTLOOK_CLIENT_SECRET` | Optional. A client secret of that app. Both are needed to connect mailboxes. |
 
 ## Admin panel
 
@@ -188,6 +191,22 @@ The bot posts one-time codes (or the verification link, when an email has no cod
 Commands in a linked group: `/add name@domain [note]` (the bot asks which folder), `/remove name@domain`, `/list`, `/help`.
 
 **Railway and Telegram:** Telegram blocks some of Railway's IP ranges, so calls to `api.telegram.org` can time out (the Telegram panel in the admin shows the last error). The fix is a Cloudflare Worker that forwards the calls: deploy [docs/telegram-proxy-worker.js](docs/telegram-proxy-worker.js) as a worker and set `TELEGRAM_API_URL` to its address.
+
+## Outlook mailboxes
+
+The owner can connect personal Outlook and Hotmail mailboxes. The site then fetches their new emails itself, every 20 seconds, from the Inbox and Junk Email, and treats them like mail from Resend: codes and links are kept and shown under the mailbox's own address, in its folder, in Telegram and in the API. This replaces forwarding rules, which Microsoft keeps turning off on personal mailboxes.
+
+**Setting it up, once:**
+1. Register an app at https://aka.ms/appregistrations (an app made for n8n will do). Its **Supported account types** must include personal Microsoft accounts.
+2. In the app's **Authentication**, add the platform **Web** with the redirect URI `https://<your site>/admin/outlook/callback`, exactly; on Railway that is `https://<RAILWAY_PUBLIC_DOMAIN>/admin/outlook/callback`.
+3. In **Certificates & secrets**, make a client secret and copy its **Value**.
+4. Set `OUTLOOK_CLIENT_ID` (the app's **Application (client) ID**) and `OUTLOOK_CLIENT_SECRET` on the server, and deploy.
+
+**Connecting a mailbox:** press **Outlook** above the address list (in the folder it should go to), sign in to the mailbox and allow reading mail. The mailbox shows up in the list with an **Outlook** badge. Mail received in the ten minutes before connecting is fetched too.
+
+The badge turns yellow while checks fail (Microsoft busy, no connection; they are retried) and red when Microsoft no longer accepts the access, after a password change for example: then choose **Переподключить Outlook** in the mailbox's menu and sign in again. **Отключить ящик** in the same menu stops fetching and removes the mailbox from the list; the mailbox itself is not touched. Only the owner connects and disconnects mailboxes; users with the folder see the mailbox and its emails.
+
+The access to the mailboxes (refresh tokens) is kept in `outlook_accounts.json` next to the other data: keep it private. The site only asks to read mail (`Mail.Read`), never to send or change it. Mail of these mailboxes is never shown on the public temporary mail page, which serves only the site's own domains.
 
 ## Deploying on Railway
 

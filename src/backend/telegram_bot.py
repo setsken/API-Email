@@ -405,6 +405,9 @@ def _cmd_remove(chat: dict, args: str):
     if not entry or entry.get("folder") not in chat.get("folders", []):
         _send(chat_id, "Адреса нет в папках этой группы.")
         return
+    if entry.get("source") == "outlook":
+        _send(chat_id, "Это подключённый ящик Outlook: отключить его может только владелец, в панели.")
+        return
 
     admin_store.remove_address(address)
     _send(chat_id, f"🗑 <code>{_esc(address)}</code> убран из списка, коды с него больше не придут.")

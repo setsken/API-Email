@@ -49,6 +49,14 @@ TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
 # can point to a proxy (e.g. a Cloudflare Worker) that forwards to api.telegram.org
 TELEGRAM_API_URL = (os.getenv("TELEGRAM_API_URL", "").strip() or "https://api.telegram.org").rstrip("/")
 
+# Outlook mailboxes (optional): an app registered in Microsoft Entra / Azure that
+# lets the owner connect personal Outlook and Hotmail mailboxes, whose new emails
+# the site then fetches itself. The connected mailboxes and their access live in
+# OUTLOOK_FILE: keep it private
+OUTLOOK_CLIENT_ID = os.getenv("OUTLOOK_CLIENT_ID", "").strip()
+OUTLOOK_CLIENT_SECRET = os.getenv("OUTLOOK_CLIENT_SECRET", "").strip()
+OUTLOOK_FILE = os.path.join(DATA_DIR, os.getenv("OUTLOOK_FILE", "outlook_accounts.json"))
+
 # Public address of the site, used to register the Telegram webhook.
 # Railway provides RAILWAY_PUBLIC_DOMAIN, PUBLIC_URL overrides it
 _public_domain = os.getenv("RAILWAY_PUBLIC_DOMAIN", "").strip()

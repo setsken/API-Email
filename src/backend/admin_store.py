@@ -20,7 +20,7 @@ API_KEY_PREFIX = "mdk_"
 
 # Reads the admin data:
 # {"folders": [{"id", "name", "created"}],
-#  "addresses": [{"address", "note", "added", "folder"}],
+#  "addresses": [{"address", "note", "added", "folder", "source"?}],  source "outlook": a connected mailbox
 #  "telegram_chats": [{"id", "title", "folders", "linked", "owner"}],
 #  "users": [{"id", "name", "password_hash", "folders", "created"}],
 #  "api_keys": [{"id", "name", "key_hash", "preview", "folders", "owner", "created", "last_used"}],
@@ -59,13 +59,14 @@ def _clean_folder_name(name: str) -> str:
 def _name_taken(state: dict, name: str, except_id: str = None) -> bool:
     return any(f["name"].casefold() == name.casefold() and f["id"] != except_id for f in state["folders"])
 
-# Checks that an address can be watched. Returns an error message, or None
-def validate_address(address: str):
+# Checks that an address can be watched. Returns an error message, or None.
+# any_domain is for mailboxes elsewhere whose mail the site fetches (Outlook)
+def validate_address(address: str, any_domain: bool = False):
     if not ADDRESS_RE.match(address):
         return "Некорректный адрес"
 
     domain = address.split("@")[1]
-    if domain not in config.DOMAINS:
+    if domain not in config.DOMAINS and not any_domain:
         return f"Домен {domain} не обслуживается. Доступные: {', '.join(config.DOMAINS)}"
 
     return None
@@ -77,13 +78,15 @@ def find_address(address: str, state: dict = None):
 # Adds an address to the list, optionally into a folder. An address that is
 # already listed gets moved into that folder instead. With allowed_folders it
 # only moves out of those folders, and out of no folder only if take_unfoldered.
-# Returns (message, error): message is set when the address was moved
-def add_address(address: str, note: str = "", folder: str = None, allowed_folders=None, take_unfoldered: bool = True):
+# Returns (message, error): message is set when the address was moved.
+# source "outlook" marks a connected Outlook mailbox, which may be on any domain
+def add_address(address: str, note: str = "", folder: str = None, allowed_folders=None, take_unfoldered: bool = True,
+                source: str = None):
     address = address.strip().lower()
     note = note.strip()[:100]
     folder = folder or None
 
-    error = validate_address(address)
+    error = validate_address(address, any_domain=source is not None)
     if error:
         return None, error
 
@@ -110,7 +113,10 @@ def add_address(address: str, note: str = "", folder: str = None, allowed_folder
             _write_state(state)
             return f"Адрес перенесён в папку «{target['name']}»" + (f" из «{current['name']}»" if current else ""), None
 
-        state["addresses"].append({"address": address, "note": note, "added": int(time.time()), "folder": folder})
+        entry = {"address": address, "note": note, "added": int(time.time()), "folder": folder}
+        if source:
+            entry["source"] = source
+        state["addresses"].append(entry)
         _write_state(state)
 
     return None, None

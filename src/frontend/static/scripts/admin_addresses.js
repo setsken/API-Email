@@ -9,12 +9,18 @@ const Addresses = (() => {
     const placeholder = document.getElementById('address-placeholder');
     const total = document.getElementById('address-total');
     const tabCount = document.getElementById('tab-address-count');
+    const outlookButton = document.getElementById('outlook-connect');
 
     let search = '';
     let renderedFolder; // the folder whose loaded list is on screen
 
     function init() {
         addressInput.placeholder = `name@${Panel.domains[0] || 'domain'}`;
+
+        // only the owner connects Outlook mailboxes
+        outlookButton.hidden = !Panel.outlook;
+        outlookButton.addEventListener('click', () => connectOutlook(Panel.activeFolder || folderSelect.value));
+        showOutlookResult();
 
         form.addEventListener('submit', onAdd);
         // note and folder stay open while something is typed in
@@ -101,23 +107,66 @@ const Addresses = (() => {
     function updateRow(row, entry) {
         row.classList.toggle('active', entry.address === Panel.activeAddress);
 
+        // the line under the address: an Outlook badge and the note, either can be missing
         const main = row.querySelector('.addr-main');
-        let note = main.querySelector('.addr-note');
-        if (entry.note && !note) {
-            note = UI.el('span', 'addr-note');
-            main.append(note);
-        }
-        if (note) {
-            if (entry.note) {
-                note.textContent = entry.note;
-            } else {
-                note.remove();
+        let meta = main.querySelector('.addr-meta');
+        if (!entry.note && !entry.outlook) {
+            if (meta) meta.remove();
+        } else {
+            if (!meta) {
+                meta = UI.el('span', 'addr-meta');
+                main.append(meta);
             }
+            meta.replaceChildren(...[entry.outlook && outlookBadge(entry.outlook), entry.note && UI.el('span', 'addr-note', entry.note)].filter(Boolean));
         }
 
         const count = row.querySelector('.addr-count');
         count.textContent = String(entry.count);
         count.classList.toggle('zero', entry.count === 0);
+    }
+
+    // "Outlook" in the colour of the mailbox's state; the tooltip tells the details
+    function outlookBadge(mailbox) {
+        const labels = { ok: 'Outlook', error: 'Outlook · сбой', reconnect: 'Outlook · переподключите' };
+        const badge = UI.el('span', `addr-badge ${mailbox.status}`, labels[mailbox.status] || 'Outlook');
+
+        const lines = ['Подключённый ящик Outlook: сайт сам забирает из него новые письма'];
+        if (mailbox.error) lines.push(mailbox.error);
+        if (mailbox.last_check) lines.push(`Проверен: ${UI.formatTime(Math.floor(mailbox.last_check))}`);
+        badge.title = lines.join('\n');
+        return badge;
+    }
+
+    // Goes to the Microsoft sign-in, which comes back to the panel. With an address
+    // it's that mailbox signing in again, and it stays where it is
+    function connectOutlook(folder, address) {
+        if (!Panel.outlook.configured) {
+            UI.dialog({
+                title: 'Outlook не настроен',
+                text: 'Чтобы подключать ящики Outlook, задайте на сервере переменные OUTLOOK_CLIENT_ID и OUTLOOK_CLIENT_SECRET (приложение в Azure). Как это сделать, написано в README, в разделе «Outlook mailboxes».',
+                confirmText: 'Понятно',
+                hideCancel: true,
+            });
+            return;
+        }
+
+        const params = new URLSearchParams();
+        if (folder) params.set('folder', folder);
+        if (address) params.set('address', address);
+        location.href = `/admin/outlook/connect?${params}`;
+    }
+
+    // The sign-in came back with ?outlook=address or ?outlook_error=text
+    function showOutlookResult() {
+        const params = new URLSearchParams(location.search);
+        if (!params.has('outlook') && !params.has('outlook_error')) return;
+
+        if (params.has('outlook')) {
+            UI.toast(`Ящик ${params.get('outlook')} подключён. Новые письма из него появятся здесь в течение 20 секунд`, 'ok');
+        } else {
+            UI.dialog({ title: 'Outlook не подключён', text: params.get('outlook_error'), confirmText: 'Понятно', hideCancel: true });
+        }
+        history.replaceState(null, '', location.pathname + location.hash);
     }
 
     // A right click on this element opens the address menu at the pointer
@@ -139,6 +188,11 @@ const Addresses = (() => {
             { label: entry.note ? 'Изменить заметку' : 'Добавить заметку', icon: 'edit', onClick: () => editNote(entry) },
         ];
 
+        if (entry.outlook && Panel.outlook) {
+            if (entry.outlook.error) items.push({ caption: entry.outlook.error });
+            items.push({ label: 'Переподключить Outlook', icon: 'refresh', onClick: () => connectOutlook(entry.folder, entry.address) });
+        }
+
         const targets = Panel.me.is_owner ? [...Panel.folders, { id: null, name: 'Без папки' }] : Panel.folders;
         if (targets.length > 1) {
             items.push({ separator: true }, { caption: 'Переместить в папку' });
@@ -152,7 +206,15 @@ const Addresses = (() => {
             });
         }
 
-        items.push({ separator: true }, { label: 'Убрать из списка', icon: 'trash', danger: true, onClick: () => remove(entry) });
+        // a mailbox is the owner's to disconnect
+        if (!entry.outlook || Panel.outlook) {
+            items.push({ separator: true }, {
+                label: entry.outlook ? 'Отключить ящик' : 'Убрать из списка',
+                icon: 'trash',
+                danger: true,
+                onClick: () => remove(entry),
+            });
+        }
         UI.menu(anchor, items, () => node.classList.remove('menu-open'));
         node.classList.add('menu-open');
     }
@@ -205,7 +267,12 @@ const Addresses = (() => {
     }
 
     async function remove(entry) {
-        const confirmed = await UI.dialog({
+        const confirmed = await UI.dialog(entry.outlook ? {
+            title: 'Отключить ящик Outlook?',
+            text: `${entry.address}. Сайт перестанет забирать из него письма и уберёт его из списка. Сам ящик и письма в нём не изменятся, подключить его можно снова.`,
+            confirmText: 'Отключить',
+            danger: true,
+        } : {
             title: 'Убрать адрес из списка?',
             text: `${entry.address}. Коды с него перестанут приходить, а письма снова будут видны на публичной странице любому, кто знает адрес.`,
             confirmText: 'Убрать',

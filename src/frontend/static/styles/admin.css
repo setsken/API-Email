@@ -456,6 +456,38 @@
     gap: 0.125rem;
 }
 
+/* a small labelled button in a column head */
+.head-pill {
+    display: inline-flex;
+    flex-shrink: 0;
+    align-items: center;
+    gap: 0.3rem;
+    padding: 0.2rem 0.6rem 0.2rem 0.5rem;
+    background-color: var(--surface-2);
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    color: var(--muted);
+    font-size: 0.75rem;
+    font-weight: 500;
+    cursor: pointer;
+    transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+
+.head-pill:hover {
+    background-color: var(--primary-soft);
+    border-color: transparent;
+    color: var(--primary-text);
+}
+
+.head-pill .icon {
+    width: 13px;
+    height: 13px;
+}
+
+.head-pill[hidden] {
+    display: none;
+}
+
 .scroll-list {
     flex: 1;
     min-height: 0;
@@ -636,13 +668,42 @@
     white-space: nowrap;
 }
 
+.addr-meta {
+    display: flex;
+    align-items: center;
+    gap: 0.35rem;
+    min-width: 0;
+}
+
 .addr-note {
-    display: block;
+    min-width: 0;
     overflow: hidden;
     color: var(--muted);
     font-size: 0.75rem;
     text-overflow: ellipsis;
     white-space: nowrap;
+}
+
+/* a connected Outlook mailbox, in the colour of its state */
+.addr-badge {
+    flex-shrink: 0;
+    padding: 0 0.4rem;
+    background-color: rgba(96, 165, 250, 0.14);
+    border-radius: 999px;
+    color: #93c5fd;
+    font-size: 0.66rem;
+    font-weight: 600;
+    line-height: 1.55;
+}
+
+.addr-badge.error {
+    background-color: rgba(251, 191, 36, 0.14);
+    color: var(--warning);
+}
+
+.addr-badge.reconnect {
+    background-color: var(--danger-soft);
+    color: var(--danger);
 }
 
 .addr-count {

@@ -17,3 +17,5 @@ admin_addresses.json.tmp
 inbox.db
 inbox.db-journal
 inbox.json.migrated
+outlook_accounts.json
+outlook_accounts.json.tmp

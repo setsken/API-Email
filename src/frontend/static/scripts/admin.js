@@ -3,6 +3,7 @@ document.addEventListener("DOMContentLoaded", () => {
     const boot = JSON.parse(document.getElementById('boot').textContent);
     Panel.me = boot.me;
     Panel.domains = boot.domains;
+    Panel.outlook = boot.outlook;
 
     UI.hydrateIcons();
 

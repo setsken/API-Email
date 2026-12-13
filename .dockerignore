@@ -13,3 +13,5 @@ pictures/
 inbox.db
 inbox.db-journal
 inbox.json.migrated
+outlook_accounts.json
+outlook_accounts.json.tmp

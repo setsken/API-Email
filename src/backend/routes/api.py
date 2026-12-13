@@ -128,6 +128,11 @@ def get_inbox():
     if re.match(config.PROTECTED_ADDRESSES, addr) and password != config.PASSWORD:
         return jsonify({"error": "Unauthorized"}), 401
 
+    # the temporary mail is only on these domains. Mail of other addresses
+    # (connected Outlook mailboxes) is never public, even after leaving the panel
+    if addr.rpartition("@")[2] not in config.DOMAINS:
+        return jsonify([]), 200
+
     # addresses in the panel are private: for anyone without access to their
     # folder they look like any empty inbox
     entry = admin_store.find_address(addr)
@@ -166,7 +171,6 @@ def process_received_email(data):
 
     # Fetch full email content from Resend API
     body = ''
-    content_type = 'HTML'
 
     if email_id:
         _log(f"Fetching email content for: {email_id}")
@@ -176,27 +180,7 @@ def process_received_email(data):
             html_body = full_email.get('html') or ''
             text_body = full_email.get('text') or ''
             _log(f"HTML len: {len(html_body)}, Text len: {len(text_body)}")
-
-            if html_body:
-                # Wrap HTML emails with dark background + white text defaults
-                body = (
-                    '<div style="background:#1a1a2e;color:#e0e0e0;padding:16px;font-family:sans-serif;">'
-                    + html_body
-                    + '</div>'
-                )
-            elif text_body:
-                # Convert URLs to clickable links
-                linked_text = re.sub(
-                    r'(https?://[^\s<>"\']+)',
-                    r'<a href="\1" target="_blank" style="color:#58a6ff;word-break:break-all;">\1</a>',
-                    text_body
-                )
-                body = (
-                    '<pre style="font-family:sans-serif;white-space:pre-wrap;word-wrap:break-word;'
-                    'background:#1a1a2e;color:#e0e0e0;padding:16px;margin:0;">'
-                    + linked_text
-                    + '</pre>'
-                )
+            body = build_body(html_body, text_body)
 
     # without a body there is no telling if the email has a code, so it's kept
     # and shows up in the panel; every other email without a code is dropped
@@ -207,27 +191,59 @@ def process_received_email(data):
     current_timestamp = int(time.time())
 
     for to_addr in recipients:
-        email_json = {
+        save_email({
             "From": from_addr,
             "To": to_addr,
             "Subject": subject,
             "Timestamp": current_timestamp,
-            "Sent": time.strftime("%b %d at %H:%M:%S", time.gmtime(current_timestamp)),
             "Body": body,
-            "ContentType": content_type
-        }
+        }, body_loaded)
 
-        if not inbox_handler.recv_email(email_json, keep_without_code=not body_loaded):
-            _log(f"Email dropped, no code or link: {from_addr} -> {to_addr}, subject: {subject}")
-            continue
+# The stored body of an email: HTML on a dark background, or plain text with
+# its links made clickable. Empty if the email has neither
+def build_body(html_body: str, text_body: str) -> str:
+    if html_body:
+        return (
+            '<div style="background:#1a1a2e;color:#e0e0e0;padding:16px;font-family:sans-serif;">'
+            + html_body
+            + '</div>'
+        )
 
-        _log(f"Email saved: {from_addr} -> {to_addr}, body length: {len(body)}")
+    if text_body:
+        linked_text = re.sub(
+            r'(https?://[^\s<>"\']+)',
+            r'<a href="\1" target="_blank" style="color:#58a6ff;word-break:break-all;">\1</a>',
+            text_body
+        )
+        return (
+            '<pre style="font-family:sans-serif;white-space:pre-wrap;word-wrap:break-word;'
+            'background:#1a1a2e;color:#e0e0e0;padding:16px;margin:0;">'
+            + linked_text
+            + '</pre>'
+        )
 
-        # a failed Telegram message must not stop the other recipients
-        try:
-            telegram_bot.notify_email(email_json)
-        except Exception as e:
-            _log(f"Telegram notify error: {type(e).__name__}: {e}")
+    return ''
+
+# Keeps one received email if it has a code or a link, and sends it to the
+# Telegram groups of its folder. Mail from Resend and from Outlook mailboxes both
+# come through here. Returns False if the email was dropped
+def save_email(email_json: dict, body_loaded: bool = True) -> bool:
+    email_json.setdefault("Sent", time.strftime("%b %d at %H:%M:%S", time.gmtime(email_json["Timestamp"])))
+    email_json.setdefault("ContentType", "HTML")
+    from_addr, to_addr, subject = email_json.get("From"), email_json["To"], email_json.get("Subject")
+
+    if not inbox_handler.recv_email(email_json, keep_without_code=not body_loaded):
+        _log(f"Email dropped, no code or link: {from_addr} -> {to_addr}, subject: {subject}")
+        return False
+
+    _log(f"Email saved: {from_addr} -> {to_addr}, body length: {len(email_json['Body'])}")
+
+    # a failed Telegram message must not stop the other recipients
+    try:
+        telegram_bot.notify_email(email_json)
+    except Exception as e:
+        _log(f"Telegram notify error: {type(e).__name__}: {e}")
+    return True
 
 # Wrapper so a failure in the background thread is logged, not swallowed
 def _run_processing(data):

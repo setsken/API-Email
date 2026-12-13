@@ -1,7 +1,7 @@
 from flask import Flask
 import urllib3.util.connection
 from .routes import pages, api, admin, telegram, public_api
-from . import telegram_bot
+from . import telegram_bot, outlook
 import config
 
 # Railway containers have no outbound IPv6, but api.telegram.org has an IPv6
@@ -24,6 +24,9 @@ app.register_blueprint(public_api.bp) # load the blueprint for the API used by e
 
 # Register the Telegram webhook if a bot token is set
 telegram_bot.start()
+
+# Fetch new emails of the connected Outlook mailboxes, if Outlook is set up
+outlook.start()
 
 # Runs the main flask app
 def run_flask_server(host, port):

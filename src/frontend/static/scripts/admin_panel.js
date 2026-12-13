@@ -3,6 +3,7 @@
 const Panel = {
     me: null,
     domains: [],
+    outlook: null,       // {configured} for the owner, who connects Outlook mailboxes
 
     folders: [],
     addresses: [],
