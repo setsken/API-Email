@@ -42,6 +42,7 @@ const Addresses = (() => {
 
         total.textContent = String(inFolder.length);
         tabCount.textContent = String(inFolder.length);
+        Outlook.renderButton(inFolder);
 
         placeholder.hidden = shown.length > 0;
         if (Panel.folders.length === 0 && !Panel.me.is_owner) {

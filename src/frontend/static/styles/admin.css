@@ -488,6 +488,34 @@
     display: none;
 }
 
+/* the numbers on the Outlook button: connected, failing, to be connected again */
+.pill-count {
+    min-width: 1.15rem;
+    padding: 0 0.35rem;
+    background-color: rgba(59, 130, 246, 0.25);
+    border-radius: 999px;
+    color: #bfdbfe;
+    font-size: 0.68rem;
+    font-variant-numeric: tabular-nums;
+    font-weight: 700;
+    line-height: 1.5;
+    text-align: center;
+}
+
+.pill-count.warn {
+    background-color: rgba(251, 191, 36, 0.2);
+    color: var(--warning);
+}
+
+.pill-count.bad {
+    background-color: var(--danger-soft);
+    color: var(--danger);
+}
+
+.pill-count[hidden] {
+    display: none;
+}
+
 .scroll-list {
     flex: 1;
     min-height: 0;

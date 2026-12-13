@@ -3,6 +3,9 @@
 // mailbox's twin, the address its forwarding rule used to send to
 const Outlook = (() => {
     const button = document.getElementById('outlook-connect');
+    const countNode = document.getElementById('outlook-count');
+    const failingNode = document.getElementById('outlook-failing');
+    const withdrawnNode = document.getElementById('outlook-withdrawn');
 
     // The list being connected lives in this tab only (sessionStorage), passwords
     // included: they are never sent to the site, only copied before each sign-in.
@@ -22,6 +25,25 @@ const Outlook = (() => {
         if (!Panel.outlook) return;
         button.addEventListener('click', open);
         handleReturn();
+    }
+
+    // The numbers on the button, for the addresses on screen: mailboxes connected
+    // (blue), failing (yellow) and to be connected again (red)
+    function renderButton(entries) {
+        if (!Panel.outlook) return;
+
+        const linked = entries.filter(entry => entry.outlook);
+        const failing = linked.filter(entry => entry.outlook.status === 'error').length;
+        const withdrawn = linked.filter(entry => entry.outlook.status === 'reconnect').length;
+        [[countNode, linked.length], [failingNode, failing], [withdrawnNode, withdrawn]].forEach(([node, value]) => {
+            node.textContent = String(value);
+            node.hidden = value === 0;
+        });
+
+        button.title = linked.length
+            ? `Подключено ящиков Outlook: ${linked.length}` + (failing ? `, со сбоем: ${failing}` : '')
+                + (withdrawn ? `, нужно переподключить: ${withdrawn}` : '') + '. Нажмите, чтобы подключить ещё'
+            : 'Подключить ящики Outlook: сайт будет сам забирать из них новые письма';
     }
 
     function loadQueue() {
@@ -354,5 +376,5 @@ const Outlook = (() => {
         location.href = `/admin/outlook/connect?${params}`;
     }
 
-    return { init, connect };
+    return { init, connect, renderButton };
 })();
