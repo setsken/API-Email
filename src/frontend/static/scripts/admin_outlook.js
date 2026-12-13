@@ -154,12 +154,15 @@ const Outlook = (() => {
     function parse(text) {
         const domains = new Set(Panel.domains);
         const ownDomain = email => domains.has(email.split('@')[1]);
-        const result = { ready: [], done: [], problems: [] };
+        // twinsOnly: lines that hold only our own addresses, with no Outlook mailbox
+        const result = { ready: [], done: [], problems: [], twinsOnly: 0, empty: true };
         const seen = new Set();
 
         text.split(/\r?\n/).forEach(line => {
+            if (line.trim()) result.empty = false;
             const found = line.match(EMAIL_RE) || [];
             const mailbox = found.map(e => e.toLowerCase()).find(e => !ownDomain(e));
+            if (!mailbox && found.length) result.twinsOnly += 1;
             if (!mailbox || seen.has(mailbox)) return;
             seen.add(mailbox);
 
@@ -225,6 +228,11 @@ const Outlook = (() => {
                     nodes.push(UI.el('div', 'outlook-count warn', `Не получится подключить: ${result.problems.length}`));
                     nodes.push(problemList(result.problems));
                 }
+            } else if (result.twinsOnly) {
+                nodes.push(UI.el('div', 'outlook-count warn', `В строках только наши адреса (${result.twinsOnly}), а ящиков Outlook нет`));
+                nodes.push(UI.el('div', 'drawer-meta', 'Нужны сами ящики Outlook с паролями, например name@outlook.com:пароль, или строки из таблицы, где есть адрес Outlook и пароль. Двойника панель подберёт сама по имени до @.'));
+            } else if (!result.empty) {
+                nodes.push(UI.el('div', 'outlook-count warn', 'В тексте не найдено ни одного адреса'));
             }
 
             const start = UI.textButton(`Начать подключение (${result.ready.length})`, 'btn-primary', () => begin(result.ready));
