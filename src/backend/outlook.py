@@ -160,6 +160,60 @@ def links() -> dict:
         })
     return result
 
+# ---------- one list from several browsers ----------
+
+# The owner may connect one list from several browsers at once, each with the same
+# list pasted. Each browser asks here for its next mailbox and gets one that no
+# other browser is signing in to, and that isn't connected yet. Only addresses come
+# here, the passwords stay in the browsers. A browser holds its mailboxes for
+# CLAIM_SECONDS after it last asked: long enough to sign in, and a browser that
+# was closed gives its mailboxes up to the others after that
+CLAIM_SECONDS = 15 * 60
+_claims = {}           # mailbox -> (browser id, unix time it's held until); only in memory
+_claims_lock = threading.Lock()
+
+# worker: the browser's id. keep: the mailboxes it holds on to (the one it's signing
+# in to, the ones it skipped); want: the rest of its list in order, empty when it
+# doesn't need a new one. Asking with both empty gives all of them up.
+# Returns {"mailbox": its next one or None, "kept": the mailboxes of keep it still
+# holds, "connected": those of keep and want already connected, "taken": how many
+# of want other browsers hold}
+def claim(worker: str, keep: list, want: list) -> dict:
+    accounts = _read()["accounts"]
+    def connected(mailbox):
+        account = accounts.get(mailbox)
+        return account is not None and account.get("status") != "reconnect"
+
+    now = time.time()
+    with _claims_lock:
+        # expired, and this browser's own: what it holds is set again below
+        for mailbox, (holder, until) in list(_claims.items()):
+            if until <= now or holder == worker:
+                del _claims[mailbox]
+
+        kept = []
+        for mailbox in keep:
+            if not connected(mailbox) and mailbox not in _claims:
+                _claims[mailbox] = (worker, now + CLAIM_SECONDS)
+                kept.append(mailbox)
+
+        chosen, taken = None, 0
+        for mailbox in want:
+            if connected(mailbox) or mailbox in kept:
+                continue
+            if mailbox in _claims:
+                taken += 1
+            elif chosen is None:
+                chosen = mailbox
+                _claims[mailbox] = (worker, now + CLAIM_SECONDS)
+
+    return {"mailbox": chosen, "kept": kept, "taken": taken,
+            "connected": [mailbox for mailbox in dict.fromkeys(keep + want) if connected(mailbox)]}
+
+def _release(mailbox: str):
+    with _claims_lock:
+        _claims.pop(mailbox, None)
+
 # ---------- signing in ----------
 
 # The Microsoft sign-in page; it comes back to redirect_uri with a code. It always
@@ -257,6 +311,7 @@ def finish_sign_in(code: str, redirect_uri: str, expected: str = None, target: s
 
     _remember_token(mailbox, tokens)
     _backoff.pop(mailbox, None)
+    _release(mailbox)
     return mailbox, target, None
 
 # ---------- fetching new emails ----------

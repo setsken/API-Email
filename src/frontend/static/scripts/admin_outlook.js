@@ -9,8 +9,16 @@ const Outlook = (() => {
 
     // The list being connected lives in this tab only (sessionStorage), passwords
     // included: they are never sent to the site, only copied before each sign-in.
-    // {items: [{mailbox, target, password}], done, skipped: [{..., error}], error}
+    // {worker: this tab's id, items: [{mailbox, target, password}] still to connect,
+    //  current: the mailbox of items being signed in to, done: connected here,
+    //  elsewhere: connected by other browsers, taken: how many of items other
+    //  browsers are signing in to, asked: when the site was last asked, skipped:
+    //  [{..., error}], error}
+    // The same list can be connected from several browsers at once: each asks the
+    // site for its next mailbox and gets one no other browser has (outlook.claim)
     const QUEUE_KEY = 'maildrop.outlookQueue';
+    // how often a browser whose list the others are finishing asks again
+    const RECHECK_MS = 15000;
     const EMAIL_RE = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g;
     const HAS_EMAIL = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/;
     // checkbox columns of a table come out as these
@@ -19,6 +27,8 @@ const Outlook = (() => {
 
     let body = null;
     let listText = '';
+    let picking = false;
+    let recheck = null;
 
     function init() {
         button.hidden = !Panel.outlook;
@@ -47,11 +57,78 @@ const Outlook = (() => {
     }
 
     function loadQueue() {
+        let queue;
         try {
-            return JSON.parse(sessionStorage.getItem(QUEUE_KEY)) || null;
+            queue = JSON.parse(sessionStorage.getItem(QUEUE_KEY)) || null;
         } catch {
             return null;
         }
+        if (queue && !queue.worker) {
+            // a list started before lists could be shared: it goes on in its order
+            Object.assign(queue, { worker: newWorker(), current: queue.items[0]?.mailbox || null, elsewhere: 0, taken: 0, asked: 0 });
+        }
+        return queue;
+    }
+
+    function newWorker() {
+        return crypto.randomUUID ? crypto.randomUUID() : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
+    }
+
+    function currentItem(queue) {
+        return queue.items.find(item => item.mailbox === queue.current) || null;
+    }
+
+    // Asks the site which mailbox this browser signs in to next, so that browsers
+    // with the same list take different ones. With a mailbox under way it only
+    // keeps hold of it, or hears that another browser has it now. Mailboxes
+    // connected meanwhile, by any browser, leave the list. Only addresses are sent
+    async function pick(queue) {
+        const current = currentItem(queue);
+        const keep = [current, ...queue.skipped].filter(Boolean).map(item => item.mailbox);
+        const want = current ? [] : queue.items.map(item => item.mailbox);
+        queue.asked = Date.now();
+        let answer;
+        try {
+            answer = await Panel.api('POST', '/admin/api/outlook/claim', { worker: queue.worker, keep, want });
+        } catch {
+            // the site didn't answer: on alone, in the list's order
+            if (!current) queue.current = queue.items[0]?.mailbox || null;
+            saveQueue(queue);
+            return;
+        }
+
+        const connected = new Set(answer.connected);
+        const before = queue.items.length + queue.skipped.length;
+        queue.items = queue.items.filter(item => !connected.has(item.mailbox));
+        queue.skipped = queue.skipped.filter(item => !connected.has(item.mailbox));
+        queue.elsewhere += before - queue.items.length - queue.skipped.length;
+        if (current && !answer.kept.includes(current.mailbox)) {
+            queue.current = null;
+            if (!connected.has(current.mailbox)) UI.toast(`${current.mailbox} уже подключают в другом браузере, берём следующий`);
+        }
+        if (!current) queue.current = answer.mailbox;
+        queue.taken = answer.taken;
+        saveQueue(queue);
+    }
+
+    // A list without a mailbox under way asks the site for one, at once the first
+    // time, then every RECHECK_MS while the other browsers hold the rest
+    function pickLater(queue) {
+        if (picking || recheck || queue.current || !queue.items.length) return;
+        const wait = queue.asked ? queue.asked + RECHECK_MS - Date.now() : 0;
+        if (wait > 0) {
+            recheck = setTimeout(() => {
+                recheck = null;
+                const fresh = loadQueue();
+                if (body && fresh) pickLater(fresh);
+            }, wait);
+            return;
+        }
+        picking = true;
+        pick(queue).finally(() => {
+            picking = false;
+            render();
+        });
     }
 
     function saveQueue(queue) {
@@ -79,13 +156,14 @@ const Outlook = (() => {
         }
 
         if (queue) {
-            const current = queue.items[0];
-            if (connected && current && current.mailbox === connected) {
-                queue.items.shift();
+            if (connected && queue.current === connected) {
+                queue.items = queue.items.filter(item => item.mailbox !== connected);
+                queue.current = null;
+                queue.asked = 0;
                 queue.done += 1;
                 queue.error = null;
                 UI.toast(`Подключён ${connected}`, 'ok');
-            } else if (error && current && current.mailbox === params.get('outlook_mailbox')) {
+            } else if (error && queue.current && queue.current === params.get('outlook_mailbox')) {
                 queue.error = error;
             }
             saveQueue(queue);
@@ -124,6 +202,7 @@ const Outlook = (() => {
         const queue = loadQueue();
         if (queue) {
             nodes.push(queueCard(queue));
+            pickLater(queue);
         } else {
             nodes.push(listForm(), singleCard());
         }
@@ -266,26 +345,62 @@ const Outlook = (() => {
         return list;
     }
 
-    function begin(items) {
+    async function begin(items) {
         listText = '';
-        saveQueue({ items, done: 0, skipped: [], error: null });
-        // the click counts as the gesture the clipboard needs
-        signIn(items[0]);
+        const queue = { worker: newWorker(), items, current: null, done: 0, elsewhere: 0, taken: 0, asked: 0, skipped: [], error: null };
+        saveQueue(queue);
+        picking = true;
+        try {
+            await pick(queue);
+        } finally {
+            picking = false;
+        }
+        // the click still counts as the gesture the clipboard needs
+        const item = currentItem(queue);
+        if (item) {
+            signIn(item);
+        } else {
+            render();
+        }
     }
 
     function queueCard(queue) {
         const card = UI.el('div', 'card');
-        const total = queue.done + queue.items.length + queue.skipped.length;
-        const current = queue.items[0];
+        const connected = queue.done + queue.elsewhere;
+        const total = connected + queue.items.length + queue.skipped.length;
+        const current = currentItem(queue);
 
-        card.append(UI.el('div', 'card-title', current ? 'Подключение списка' : 'Список подключён'));
-        card.append(UI.el('div', 'field-label', `Подключено ${queue.done} из ${total}` + (queue.skipped.length ? `, пропущено ${queue.skipped.length}` : '')));
+        card.append(UI.el('div', 'card-title', queue.items.length ? 'Подключение списка' : 'Список подключён'));
+        card.append(UI.el('div', 'field-label', `Подключено ${connected} из ${total}`
+            + (queue.elsewhere ? ` (здесь ${queue.done}, в других браузерах ${queue.elsewhere})` : '')
+            + (queue.skipped.length ? `, пропущено ${queue.skipped.length}` : '')));
 
         const bar = UI.el('div', 'outlook-progress');
         const fill = UI.el('div', 'outlook-progress-fill');
-        fill.style.width = `${total ? Math.round(queue.done / total * 100) : 0}%`;
+        fill.style.width = `${total ? Math.round(connected / total * 100) : 0}%`;
         bar.append(fill);
         card.append(bar);
+        if (queue.taken && current) {
+            card.append(UI.el('div', 'drawer-meta', `В других браузерах сейчас подключаются: ${queue.taken}, сюда они не попадут.`));
+        }
+
+        if (!current && queue.items.length) {
+            const waiting = picking || !queue.asked;
+            card.append(UI.el('div', 'drawer-intro', waiting
+                ? 'Выбираю следующий ящик…'
+                : `Остальные ящики (${queue.items.length}) сейчас подключают другие браузеры. Если какой-то из них освободится, он появится здесь сам.`));
+            if (!waiting) {
+                const actions = UI.el('div', 'card-actions');
+                actions.append(UI.textButton('Проверить сейчас', 'btn-secondary btn-small', () => {
+                    clearTimeout(recheck);
+                    recheck = null;
+                    queue.asked = 0;
+                    saveQueue(queue);
+                    render();
+                }));
+                card.append(actions);
+            }
+        }
 
         if (current) {
             const pair = UI.el('div', 'outlook-pair');
@@ -300,7 +415,7 @@ const Outlook = (() => {
 
             const actions = UI.el('div', 'card-actions');
             actions.append(
-                UI.textButton(queue.error ? 'Войти ещё раз' : 'Войти в ящик', 'btn-primary', () => signIn(current)),
+                UI.textButton(queue.error ? 'Войти ещё раз' : 'Войти в ящик', 'btn-primary', () => signInQueued(queue)),
                 UI.textButton('Пропустить', 'btn-secondary', () => skip(queue)),
             );
             card.append(actions);
@@ -315,18 +430,24 @@ const Outlook = (() => {
             footer.append(UI.textButton('Вернуть пропущенные в очередь', 'btn-secondary btn-small', () => {
                 queue.items.push(...queue.skipped.map(({ mailbox, target, password }) => ({ mailbox, target, password })));
                 queue.skipped = [];
+                queue.asked = 0;
                 saveQueue(queue);
                 render();
             }));
         }
-        footer.append(UI.textButton(current ? 'Остановить' : 'Закрыть список', 'btn-secondary btn-small', () => stop(queue)));
+        footer.append(UI.textButton(queue.items.length ? 'Остановить' : 'Закрыть список', 'btn-secondary btn-small', () => stop(queue)));
         card.append(footer);
         return card;
     }
 
+    // The skipped mailbox stays this browser's: the others don't get it either
     function skip(queue) {
-        const current = queue.items.shift();
+        const current = currentItem(queue);
+        if (!current) return;
+        queue.items = queue.items.filter(item => item !== current);
         queue.skipped.push({ ...current, error: queue.error || 'пропущен' });
+        queue.current = null;
+        queue.asked = 0;
         queue.error = null;
         saveQueue(queue);
         render();
@@ -342,11 +463,33 @@ const Outlook = (() => {
             });
             if (!confirmed) return;
         }
+        clearTimeout(recheck);
+        recheck = null;
         saveQueue(null);
         render();
+        // the mailboxes this browser held go to the other browsers
+        Panel.api('POST', '/admin/api/outlook/claim', { worker: queue.worker, keep: [], want: [] }).catch(() => {});
+    }
+
+    // Signs in to the list's mailbox under way, once the site confirms that this
+    // browser still has it (it may have gone to another one after a long pause)
+    async function signInQueued(queue) {
+        const item = currentItem(queue);
+        await copyPassword(item);
+        await pick(queue);
+        if (queue.current === item.mailbox) {
+            go(item);
+        } else {
+            render();
+        }
     }
 
     async function signIn(item) {
+        await copyPassword(item);
+        go(item);
+    }
+
+    async function copyPassword(item) {
         if (item.password && navigator.clipboard) {
             try {
                 await navigator.clipboard.writeText(item.password);
@@ -354,6 +497,9 @@ const Outlook = (() => {
                 // the password is typed in by hand then
             }
         }
+    }
+
+    function go(item) {
         connect({ mailbox: item.mailbox, target: item.target, folder: Panel.addressIndex.get(item.target)?.folder });
     }
 

@@ -170,10 +170,11 @@ def run() -> int:
     state = params["state"][0]
 
     check("callback with someone else's state is refused", "устарел" in query(callback(owner, state="forged", code="good-code"))["outlook_error"][0])
-    check("...and that state can't be used afterwards", "outlook_error" in query(callback(owner, state=state, code="good-code")))
+    check("...and one with odd characters too", "устарел" in query(callback(owner, state="состояние", code="good-code"))["outlook_error"][0])
 
     state = query(connect(owner, folder=folder["id"]))["state"][0]
     check("cancelled sign-in", query(callback(owner, state=state, error="access_denied"))["outlook_error"] == ["Вход в Microsoft отменён"])
+    check("...and its state can't be used again", "устарел" in query(callback(owner, state=state, code="good-code"))["outlook_error"][0])
 
     state = query(connect(owner, folder=folder["id"]))["state"][0]
     error = query(callback(owner, state=state, code="bad-code"))["outlook_error"][0]
@@ -391,6 +392,60 @@ def run() -> int:
     callback(owner, state=params["state"][0], code="good-code")
     owner.delete(f"/admin/api/addresses/{TWIN}")
     check("removing the twin disconnects its mailbox", BOX not in outlook._read()["accounts"] and not admin_store.find_address(TWIN))
+
+    # ---------- one list from several browsers ----------
+    def sign_in(state, mailbox):
+        microsoft.me = mailbox
+        return query(callback(owner, state=state, code="good-code"))
+
+    first = query(connect(owner, folder=folder["id"], address="x1.box@outlook.com"))["state"][0]
+    second = query(connect(owner, folder=folder["id"], address="x2.box@outlook.com"))["state"][0]
+    answers = sign_in(second, "x2.box@outlook.com"), sign_in(first, "x1.box@outlook.com")
+    check("two sign-ins under way in one browser (private windows) both work",
+          [a.get("outlook") for a in answers] == [["x2.box@outlook.com"], ["x1.box@outlook.com"]], answers)
+
+    accounts = outlook._read()["accounts"]
+    accounts["done.box@outlook.com"] = dict(accounts["x1.box@outlook.com"])
+    accounts["again.box@outlook.com"] = dict(accounts["x1.box@outlook.com"], status="reconnect")
+    outlook._write({"accounts": accounts})
+    LIST = ["a.box@outlook.com", "b.box@outlook.com", "done.box@outlook.com", "again.box@outlook.com", "c.box@outlook.com"]
+    def ask(client, worker, keep=(), want=()):
+        return client.post("/admin/api/outlook/claim", json={"worker": worker, "keep": list(keep), "want": list(want)})
+
+    one = ask(owner, "browser-one", want=LIST).get_json()
+    two = ask(owner, "browser-two", want=LIST).get_json()
+    check("two browsers with the same list get different mailboxes",
+          one["mailbox"] == "a.box@outlook.com" and two["mailbox"] == "b.box@outlook.com", (one, two))
+    check("...told which are connected already; one to connect again isn't",
+          one["connected"] == ["done.box@outlook.com"] and two["taken"] == 1, (one, two))
+    three = ask(owner, "browser-three", want=LIST).get_json()
+    check("a third browser gets the next free one", three["mailbox"] == "again.box@outlook.com" and three["taken"] == 2, three)
+
+    state = query(connect(owner, folder=folder["id"], address="a.box@outlook.com"))["state"][0]
+    sign_in(state, "a.box@outlook.com")
+    one = ask(owner, "browser-one", want=LIST).get_json()
+    check("signed in: that browser's next one is the last free one, and it hears what was connected",
+          one["mailbox"] == "c.box@outlook.com" and set(one["connected"]) == {"a.box@outlook.com", "done.box@outlook.com"}, one)
+
+    two = ask(owner, "browser-two", keep=["b.box@outlook.com"], want=[m for m in LIST if m != "b.box@outlook.com"]).get_json()
+    check("a skipped mailbox stays with its browser", two["kept"] == ["b.box@outlook.com"] and two["mailbox"] is None and two["taken"] == 2, two)
+    check("...no other browser gets it", ask(owner, "browser-four", want=["b.box@outlook.com"]).get_json()["mailbox"] is None)
+    ask(owner, "browser-two")
+    check("a browser that stops gives its mailboxes up", ask(owner, "browser-four", want=["b.box@outlook.com"]).get_json()["mailbox"] == "b.box@outlook.com")
+
+    outlook._claims["c.box@outlook.com"] = ("browser-one", time.time() - 1)
+    five = ask(owner, "browser-five", want=["c.box@outlook.com"]).get_json()
+    check("a mailbox held too long (browser closed) goes to another browser", five["mailbox"] == "c.box@outlook.com", five)
+    one = ask(owner, "browser-one", keep=["c.box@outlook.com"]).get_json()
+    check("...and its first browser hears it lost it", one["kept"] == [] and one["mailbox"] is None, one)
+
+    check("a user can't ask for mailboxes", ask(user, "browser-six", want=LIST).status_code == 403)
+    check("nobody logged in can't either", ask(stranger, "browser-six", want=LIST).status_code in (401, 403))
+    check("a request without the browser's id is refused", ask(owner, "", want=LIST).status_code == 400)
+    for mailbox in ("x1.box@outlook.com", "x2.box@outlook.com", "a.box@outlook.com"):
+        owner.delete(f"/admin/api/addresses/{mailbox}")
+    outlook._claims.clear()
+    microsoft.me = "Ivan.Test@outlook.com"
 
     # a record from the first version kept whole ids of seen emails
     admin_store.add_address(TWIN, "", folder["id"])

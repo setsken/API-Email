@@ -220,6 +220,26 @@ def outlook_unlink(address):
 # Addresses of personal Microsoft mailboxes: outlook.com, hotmail.co.uk, live.com...
 OUTLOOK_DOMAIN = re.compile(r"@(outlook|hotmail|live|msn)\.[a-z.]+$")
 
+# sign-ins a browser can have under way at once
+PENDING_SIGN_INS = 10
+# a list connected from several browsers: the most mailboxes one asks about
+CLAIM_MAX = 5000
+
+# A browser connecting a list asks which mailbox to sign in to next, so that
+# several browsers with the same list take different ones (outlook.claim).
+# {"worker": its id, "keep": [...], "want": [...]}: addresses only, no passwords
+@bp.route('/api/outlook/claim', methods=['POST'])
+@auth.owner_required
+def outlook_claim():
+    body = _json_body()
+    worker = body.get('worker')
+    lists = [body.get('keep', []), body.get('want', [])]
+    if not isinstance(worker, str) or not 8 <= len(worker) <= 64 \
+            or not all(isinstance(items, list) and len(items) <= CLAIM_MAX for items in lists):
+        return jsonify({"error": "Неверный запрос"}), 400
+    keep, want = ([str(item).strip().lower() for item in items if isinstance(item, str) and len(item) <= 254] for items in lists)
+    return jsonify(outlook.claim(worker, keep, want)), 200
+
 # Where Microsoft sends the owner back after signing in. It must be listed among
 # the redirect URIs of the app in Azure exactly like this
 def _outlook_redirect_uri() -> str:
@@ -254,8 +274,12 @@ def outlook_connect():
     if target and _twin_error(target):
         return _back_to_panel(folder, outlook_error=_twin_error(target), outlook_mailbox=mailbox or '')
 
+    # several sign-ins may be under way at once: private windows of one browser
+    # share its session, and a list can be connected from each of them
     state = secrets.token_urlsafe(24)
-    session["outlook"] = {"state": state, "folder": folder, "mailbox": mailbox, "target": target}
+    pending = dict(session.get("outlook_pending") or {})
+    pending[state] = {"folder": folder, "mailbox": mailbox, "target": target}
+    session["outlook_pending"] = dict(list(pending.items())[-PENDING_SIGN_INS:])
     return redirect(outlook.authorize_url(state, _outlook_redirect_uri(), mailbox))
 
 @bp.route('/outlook/callback')
@@ -264,10 +288,14 @@ def outlook_callback():
     if not account or not account["is_owner"]:
         return redirect(url_for('admin.index'))
 
-    pending = session.pop("outlook", None) or {}
-    folder, mailbox, target = pending.get("folder"), pending.get("mailbox"), pending.get("target")
-    if not pending.get("state") or not hmac.compare_digest(pending["state"], request.args.get('state', '')):
+    waiting = dict(session.get("outlook_pending") or {})
+    state = request.args.get('state', '')
+    match = next((key for key in waiting if hmac.compare_digest(key.encode(), state.encode())), None)
+    if match is None:
         return _back_to_panel(outlook_error="Вход устарел, нажмите «Outlook» ещё раз")
+    pending = waiting.pop(match)
+    session["outlook_pending"] = waiting
+    folder, mailbox, target = pending.get("folder"), pending.get("mailbox"), pending.get("target")
 
     # tells the panel which mailbox of a list the error is about
     def failed(error):
